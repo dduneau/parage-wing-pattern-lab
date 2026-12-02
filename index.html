@@ -92,7 +92,7 @@ textarea{min-height:140px;width:100%;font:13px/1.45 ui-monospace,SFMono-Regular,
 /* ---------- specimen view */
 .spec-head{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
 .spec-head .f input,.spec-head .f select{width:100%}
-.meta{display:grid;grid-template-columns:repeat(5,minmax(110px,1fr));gap:10px;flex:1}
+.meta{display:grid;grid-template-columns:repeat(6,minmax(110px,1fr));gap:10px;flex:1}
 .bench{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
 .viewer{position:relative;height:min(72vh,720px);min-height:360px;border-radius:var(--radius);background:light-dark(#ecebe7,#0c0b0a);overflow:hidden;touch-action:none;border:1px solid var(--line)}
 .viewer canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
@@ -198,6 +198,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
       <button type="button" data-act="csv-ind">Individuals (.csv) — one row per specimen</button>
       <button type="button" data-act="csv-wing">Wings (.csv) — one row per wing</button>
       <button type="button" data-act="csv-el">Patches &amp; eyespots (.csv)</button>
+      <button type="button" data-act="csv-shape">Wing outline coordinates (.csv)</button>
       <hr>
       <button type="button" data-act="png">Current overlay image (.png)</button>
       <button type="button" data-act="copy-ind">Copy individuals table</button>
@@ -234,6 +235,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
             <label class="f">Population<input type="text" id="mPop" list="popList" autocomplete="off" placeholder="e.g. Site A"></label>
             <label class="f">Sex<select id="mSex"><option value="">Unknown</option><option value="F">Female</option><option value="M">Male</option></select></label>
             <label class="f">Surface scanned<select id="mSurf"><option value="">Not set</option><option value="D">Upperside (dorsal)</option><option value="V">Underside (ventral)</option></select></label>
+            <label class="f">Wear<select id="mWear"><option value="">Not scored</option><option value="1">1 · fresh</option><option value="2">2 · slight</option><option value="3">3 · worn</option><option value="4">4 · very worn</option></select></label>
             <label class="f">Notes<input type="text" id="mNotes" autocomplete="off"></label>
           </div>
           <datalist id="popList"></datalist>
@@ -253,6 +255,8 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
                 <button type="button" id="zIn" aria-label="Zoom in">+</button>
               </div>
               <button type="button" class="btn small" id="drawBtn">Draw an eyespot</button>
+              <button type="button" class="btn small" id="baseBtn">Set wing base</button>
+              <button type="button" class="btn small" id="apexBtn">Set wing tip</button>
               <button type="button" class="btn small" id="scaleBtn">Measure scale bar</button>
             </div>
             <div class="viewer" id="viewer"><canvas id="vc"></canvas><div class="vmsg" id="vmsg" hidden></div><div class="busy">Analysing…</div></div>
@@ -314,6 +318,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
         <div class="row">
           <label class="f">Trait<select id="cTrait"></select></label>
           <label class="f">Group by<select id="cBy"><option value="pop">Population</option><option value="sex">Sex</option><option value="popsex">Population × sex</option></select></label>
+          <label class="check" style="align-self:end;margin-bottom:10px"><input type="checkbox" id="cSize"><span>Correct for wing size (allometric)</span></label>
           <label class="f">Surface<select id="cSurf"><option value="all">All scans</option><option value="D">Upperside only</option><option value="V">Underside only</option></select></label>
         </div>
       </div>
@@ -328,16 +333,50 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
         <div class="row" style="justify-content:space-between"><h3>Every trait by group</h3><span class="small muted">Mean ± SD (n). q = Benjamini–Hochberg across the traits shown. Click a row to plot it.</span></div>
         <div class="scroll"><table id="traitTable"></table></div>
       </div>
+      <div class="card" id="alloCard">
+        <h3>Allometry and covariates — does the trait scale with wing size (or wear, altitude…), and the same way in every group?</h3>
+        <div class="row" style="margin:8px 0">
+          <label class="f">Trait<select id="aY"></select></label>
+          <label class="f">Wing size<select id="aX"><option value="F.length">Forewing length</option><option value="H.length">Hindwing length</option><option value="F.area">Forewing area</option><option value="H.area">Hindwing area</option></select></label>
+          <label class="f">Axes<select id="aScale"><option value="log">log–log (power law)</option><option value="lin">linear</option></select></label>
+        </div>
+        <p class="statline" id="aStatsA"></p>
+        <div class="fig" id="scatFig"></div>
+        <div class="legend" id="aLegend"></div>
+        <div class="scroll" style="margin-top:10px"><table id="alloTable"></table></div>
+        <p class="note" style="margin-top:10px" id="alloNote"></p>
+      </div>
+      <div class="card" id="shapeCard">
+        <div class="row" style="justify-content:space-between">
+          <h3>Wing shape (outline geometric morphometrics)</h3>
+          <div class="row">
+            <div class="seg" id="shWing" role="group" aria-label="Wing"><button type="button" data-w="F" aria-pressed="true">Forewing</button><button type="button" data-w="H" aria-pressed="false">Hindwing</button></div>
+            <label class="sl" style="min-width:180px"><span>Exaggerate differences<output id="shExagOut">×3</output></span><input type="range" id="shExag" min="1" max="10" step="1" value="3"></label>
+          </div>
+        </div>
+        <p class="statline" id="shapeStats"></p>
+        <div class="grid2">
+          <div><div class="fig" id="shapeFig"></div><div class="legend" id="shLegend"></div></div>
+          <div class="fig" id="shapePca"></div>
+        </div>
+        <div class="scroll" style="margin-top:10px"><table id="shapeTable"></table></div>
+        <p class="note" style="margin-top:10px">Each outline gets 60 points: 30 spaced evenly from the wing base to the tip, 30 back (right wings mirrored). Shapes are superimposed by Procrustes (size, position and rotation removed). Check the yellow outline points and the base/tip anchors on each specimen; correct anchors with “Set wing base / Set wing tip”. Wings marked “pattern and colour only” are left out. For publication, export the outline coordinates and analyse them as sliding semilandmarks in R (geomorph).</p>
+      </div>
       <div class="grid2">
         <div class="card">
-          <h3>Relationship between two traits</h3>
-          <div class="row" style="margin:8px 0">
-            <label class="f">x<select id="sX"></select></label>
-            <label class="f">y<select id="sY"></select></label>
-          </div>
-          <div class="fig" id="scatFig"></div>
+          <h3>Wear and attack marks</h3>
+          <div class="scroll"><table id="waTable"></table></div>
+          <p class="small muted" style="margin-top:8px" id="waNote"></p>
         </div>
-        <div class="card">
+        <div class="card" id="surfCard">
+          <h3>Upperside against underside (same butterflies)</h3>
+          <p class="small muted" id="surfNote"></p>
+          <div class="fig short" id="surfFig"></div>
+        </div>
+        <div class="card" style="grid-column:1/-1">
+          <details><summary class="small" style="cursor:pointer">Every trait: correlation between surfaces and population effect on each surface</summary><div class="scroll"><table id="surfTable"></table></div></details>
+        </div>
+        <div class="card" style="grid-column:1/-1">
           <h3>Morphospace (PCA of standardised traits)</h3>
           <p class="small muted" id="pcaNote"></p>
           <div class="fig" id="pcaFig"></div>
@@ -405,7 +444,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 <dialog id="metaDlg">
   <form method="dialog" id="metaForm">
     <h3>Import specimen table</h3>
-    <p class="small muted">Paste CSV or tab-separated text with a header row. Recognised columns: <code>file</code> (image file name), <code>population</code>, <code>sex</code>, <code>id</code>, <code>surface</code> (dorsal/ventral) and <code>dpi</code>. Rows are matched to scans by file name, with or without extension.</p>
+    <p class="small muted">Paste CSV or tab-separated text with a header row. Recognised columns: <code>file</code> (image file name), <code>population</code>, <code>sex</code>, <code>id</code>, <code>surface</code> (dorsal/ventral), <code>dpi</code> and <code>wear</code> (1–4). Any other numeric column (altitude, latitude, temperature, a date as YYYY-MM-DD…) is kept as a covariate. Rows are matched to scans by file name, with or without extension.</p>
     <textarea id="metaText" placeholder="file,population,sex,id&#10;PA_01.jpg,Site A,F,PA01&#10;PB_07.jpg,Site B,M,PB07"></textarea>
     <p class="small" id="metaMsg"></p>
     <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn" value="cancel" type="submit">Cancel</button><button class="btn primary" id="metaApply" type="button">Apply</button></div>

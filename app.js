@@ -19,8 +19,8 @@ const DEFAULTS = Object.assign({}, Core.DEFAULTS, { dpi: '', maxSide: 2400 });
 const state = {
   specs: [], cur: null, settings: Object.assign({}, DEFAULTS), overlay: 'outlines', selWing: 0,
   heavy: null, busy: 0, view: 'specimen',
-  cmp: { trait: 'H.eyeMax', by: 'pop', x: 'F.length', y: 'H.eyeMax', surface: 'all' },
-  asym: { trait: 'H.eyeMax' }, maps: { wing: 'F', mode: 'colour', a: '', b: '' }
+  cmp: { trait: 'H.eyeMax', by: 'pop', x: 'F.length', y: 'H.eyeMax', surface: 'all', scale: 'log', sizeCorr: false },
+  asym: { trait: 'H.eyeMax' }, shape: { wing: 'F', exag: 3 }, maps: { wing: 'F', mode: 'colour', a: '', b: '' }
 };
 const settingsKey = () => JSON.stringify(Object.keys(Core.DEFAULTS).filter(k => k !== 'debug').map(k => state.settings[k]).concat([state.settings.maxSide]));
 const coreOpts = () => { const o = {}; for (const k of Object.keys(Core.DEFAULTS)) o[k] = state.settings[k]; return o; };
@@ -151,7 +151,9 @@ async function decode(sp) {
 }
 function manualFor(sp) {
   const s = sp.scale || 1;
-  return { labels: sp.manual.labels, wingExcluded: sp.manual.wingExcluded, points: sp.manual.points.map(p => ({ x: p.x * s, y: p.y * s, r: (p.r || 0) * s, kind: p.kind })) };
+  const anchors = {};
+  for (const [o, a] of Object.entries(sp.manual.anchors || {})) anchors[o] = { base: a.base ? [a.base[0] * s, a.base[1] * s] : null, apex: a.apex ? [a.apex[0] * s, a.apex[1] * s] : null };
+  return { anchors, underside: sp.surface === 'V', labels: sp.manual.labels, wingExcluded: sp.manual.wingExcluded, points: sp.manual.points.map(p => ({ x: p.x * s, y: p.y * s, r: (p.r || 0) * s, kind: p.kind })) };
 }
 function lighten(an) {
   return {
@@ -159,7 +161,7 @@ function lighten(an) {
     wings: an.wings.map(r => {
       const a = r.aligned, L8 = new Uint8Array(a.L.length);
       for (let i = 0; i < a.L.length; i++) L8[i] = Math.max(0, Math.min(255, Math.round(a.L[i] * 2.55)));
-      return { meas: r.meas, patches: r.patches, eyespots: r.eyespots, aligned: { S: a.S, rgb: a.rgb, pres: a.pres, org: a.org, eye: a.eye, L8 } };
+      return { meas: r.meas, patches: r.patches, eyespots: r.eyespots, dots: r.dots || [], checks: r.checks || [], outline: r.outline ? { n: r.outline.n, glob: Array.from(r.outline.glob), norm: Array.from(r.outline.norm) } : null, aligned: { S: a.S, rgb: a.rgb, pres: a.pres, org: a.org, eye: a.eye, L8 } };
     })
   };
 }
@@ -261,6 +263,7 @@ const BASE = [
   ['length', 'length', 'L', 2], ['area', 'area', 'A', 1], ['aspect', 'aspect ratio (length/width)', '', 3], ['solidity', 'solidity (area/convex hull)', '', 3],
   ['nPatches', 'orange patches', 'n', 1], ['orangeArea', 'orange area', 'A', 2], ['orangeCover', 'orange cover', '%', 1], ['meanPatch', 'mean patch area', 'A', 3],
   ['nEyespots', 'eyespots', 'n', 1], ['eyeMax', 'largest eyespot diameter', 'L', 2], ['eyeRel', 'largest eyespot / wing length', '%', 2], ['eyeArea', 'total eyespot area', 'A', 3],
+  ['nDots', 'reduced eyespots (dark dots in patches)', 'n', 1],
   ['eye1', 'eyespot 1 diameter (top)', 'L', 2], ['eye2', 'eyespot 2 diameter', 'L', 2], ['eye3', 'eyespot 3 diameter', 'L', 2],
   ['pupil', 'pupil diameter (largest eyespot)', 'L', 3], ['ring', 'orange surround diameter (largest eyespot)', 'L', 2],
   ['orangeL', 'orange lightness L*', '', 1], ['orangeC', 'orange chroma C*', '', 1], ['orangeH', 'orange hue angle', '°', 1],
@@ -270,7 +273,7 @@ const BASE = [
 const TRAITS = [];
 for (const t of ['F', 'H']) for (const b of BASE) TRAITS.push({ key: t + '.' + b.k, t, k: b.k, label: WT[t] + ' ' + b.label, short: (t === 'F' ? 'FW ' : 'HW ') + b.label, u: b.u, d: b.d });
 const TRAIT = Object.fromEntries(TRAITS.map(t => [t.key, t]));
-const FA_KEYS = ['length', 'area', 'orangeCover', 'nPatches', 'nEyespots', 'eyeMax', 'eye1', 'eye2', 'eye3', 'orangeC', 'groundL', 'melanised'];
+const FA_KEYS = ['length', 'area', 'orangeCover', 'nPatches', 'nEyespots', 'nDots', 'eyeMax', 'eye1', 'eye2', 'eye3', 'orangeC', 'groundL', 'melanised'];
 function traitLabel(key, mode) { const t = TRAIT[key]; const u = uLabel(t.u, mode); return t.label + (u ? ` (${u})` : ''); }
 const OUTLINE_TRAITS = ['length', 'area', 'aspect', 'solidity', 'nPatches', 'orangeArea', 'orangeCover', 'meanPatch', 'eyeRel', 'melanised', 'basalDark'];
 const isDamaged = (sp, m) => !!(sp.manual.wingDamaged && sp.manual.wingDamaged[m.order]);
@@ -288,6 +291,7 @@ function wingTraits0(r, sp, mode) {
     nPatches: P.length, orangeArea: m.orangeAreaPx * k2, orangeCover: 100 * m.orangeCover, meanPatch: P.length ? mean(P.map(p => p.areaPx)) * k2 : NaN,
     nEyespots: E.length, eyeMax: big ? Math.max(...E.map(e => e.diamPx)) * k : NaN, eyeRel: big ? 100 * Math.max(...E.map(e => e.diamPx)) / m.lengthPx : NaN,
     eyeArea: E.reduce((s, e) => s + e.areaPx, 0) * k2,
+    nDots: (r.dots || []).filter(d => !d.excluded).length,
     eye1: E[0] ? E[0].diamPx * k : NaN, eye2: E[1] ? E[1].diamPx * k : NaN, eye3: E[2] ? E[2].diamPx * k : NaN,
     pupil: big ? big.pupilDiamPx * k : NaN, ring: big && fin(big.ringDiamPx) ? big.ringDiamPx * k : NaN,
     orangeL: m.orange.L, orangeC: m.orange.C, orangeH: m.orange.h, groundL: m.ground.L, groundC: m.ground.C,
@@ -393,6 +397,11 @@ function drawViewer() {
       g.strokeStyle = 'rgba(65,196,226,.9)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(bx, by); g.lineTo(ax, ay); g.stroke();
       g.fillStyle = '#41c4e2'; g.beginPath(); g.arc(bx, by, 4, 0, 7); g.fill(); g.beginPath(); g.arc(ax, ay, 3, 0, 7); g.fill();
     }
+    if (state.overlay === 'outlines' && r.outline) {
+      g.fillStyle = 'rgba(255,216,77,.95)';
+      for (let i = 0; i < r.outline.glob.length; i += 2) { const [ox, oy] = P(r.outline.glob[i], r.outline.glob[i + 1]); g.fillRect(ox - 1.5, oy - 1.5, 3, 3); }
+    }
+    if (m.anchored) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(bx, by, 7, 0, 7); g.stroke(); g.beginPath(); g.arc(ax, ay, 7, 0, 7); g.stroke(); }
     const [lx, ly] = P(l.x0 + 6, l.y0 + 6);
     const sel = wi === state.selWing;
     pill(m.label + (m.excluded ? ' · excluded' : ''), Math.max(4, lx), Math.max(4, ly), sel ? '#d16f17' : 'rgba(20,16,12,.82)', '#fff');
@@ -400,6 +409,12 @@ function drawViewer() {
       const big = s * m.lengthPx > 260;
       if (big) for (const p of r.patches) { const [px, py] = P(p.cx, p.cy); halo(String(p.id), px - 4, py + 4, p.excluded ? '#bbb' : '#fff3a6'); }
       for (const e of r.eyespots) { const [ex, ey] = P(e.cx + e.diamPx * 0.38, e.cy - e.diamPx * 0.38); halo('E' + e.id + (e.manual ? '+' : ''), ex, ey, e.excluded ? '#bbb' : '#7ee7ff'); }
+      for (const d of r.dots || []) { const [ex, ey] = P(d.cx + d.diamPx * 0.5 + 2, d.cy - d.diamPx * 0.5); halo('R' + d.id, ex, ey, d.excluded ? '#bbb' : '#ff9cf0'); }
+      for (const c of r.checks || []) {
+        const [cx1, cy1] = P(c.cx, c.cy); g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#ffd84d'; g.lineWidth = 2;
+        g.beginPath(); g.arc(cx1, cy1, c.diamPx / 2 * s + 6, 0, 7); g.stroke(); g.restore();
+        halo('?', cx1 + c.diamPx / 2 * s + 6, cy1 - c.diamPx / 2 * s, '#ffd84d');
+      }
     }
   });
   if (V.hover && V.hover.el) {
@@ -434,11 +449,12 @@ function hitTest(clientX, clientY) {
     const i = ly * l.w + lx; if (!l.cls[i]) return;
     out.wing = w; out.wi = wi; out.cls = l.cls[i];
     if (l.eyeLab[i]) { out.kind = 'eye'; out.el = w.eyespots[l.eyeLab[i] - 1]; }
+    else if (l.dotLab && l.dotLab[i]) { out.kind = 'dot'; out.el = w.dots[l.dotLab[i] - 1]; }
     else if (l.patchLab[i]) { out.kind = 'patch'; out.el = w.patches[l.patchLab[i] - 1]; }
   });
   return out;
 }
-const CLASSN = { 1: 'ground', 2: 'orange patch', 3: 'eyespot disc', 4: 'pupil', 5: 'orange speck (below size threshold)' };
+const CLASSN = { 1: 'ground', 2: 'orange patch', 3: 'eyespot disc', 4: 'pupil', 5: 'orange speck (below size threshold)', 7: 'reduced eyespot' };
 function readoutFor(hit) {
   const sp = cur(); if (!hit || !hit.inImg) return 'Hover the scan for colour values. Click a patch or eyespot to exclude it; click again to restore. Shift-click the centre of a missed eyespot to measure it automatically, or use “Draw an eyespot” when its edge is unclear.';
   const C = Math.hypot(hit.a, hit.b); let hh = Math.atan2(hit.b, hit.a) * 180 / Math.PI; if (hh < 0) hh += 360;
@@ -448,6 +464,7 @@ function readoutFor(hit) {
   let what = `${hit.wing.meas.label} · ${CLASSN[hit.cls] || ''}`;
   const dA = u === 'mm' ? 3 : 0, dL = u === 'mm' ? 2 : 1;
   if (hit.kind === 'patch') what = `${hit.wing.meas.label} · patch ${hit.el.id}: ${fx(hit.el.areaPx * k * k, dA)} ${u === 'mm' ? 'mm²' : 'px²'}${hit.el.excluded ? ' (excluded — click to restore)' : ' — click to exclude'}`;
+  if (hit.kind === 'dot') what = `${hit.wing.meas.label} · reduced eyespot R${hit.el.id}: Ø ${fx(hit.el.diamPx * k, dL)} ${u}, ${fx(hit.el.contrast, 0)} L* darker than its patch${hit.el.excluded ? ' (excluded — click to restore)' : ' — click to exclude'}`;
   if (hit.kind === 'eye') what = `${hit.wing.meas.label} · eyespot E${hit.el.id}: Ø ${fx(hit.el.diamPx * k, dL)} ${u}, pupil Ø ${fx(hit.el.pupilDiamPx * k, dL)} ${u}${hit.el.excluded ? ' (excluded — click to restore)' : hit.el.manual ? (hit.el.drawn ? ' (drawn by hand — click to remove)' : ' (added by hand — click to remove)') : ' — click to exclude'}`;
   return what + '  ·  ' + col;
 }
@@ -455,7 +472,7 @@ function elementContains(w, el, kind, X, Y) {
   const l = w.local, lx = Math.floor(X) - l.x0, ly = Math.floor(Y) - l.y0;
   if (lx < 0 || ly < 0 || lx >= l.w || ly >= l.h) return false;
   const i = ly * l.w + lx;
-  return kind === 'eye' ? l.eyeLab[i] === el.id : l.patchLab[i] === el.id;
+  return kind === 'eye' ? l.eyeLab[i] === el.id : kind === 'dot' ? l.dotLab[i] === el.id : l.patchLab[i] === el.id;
 }
 function toggleElement(w, el, kind, X, Y) {
   const sp = cur(), s = sp.scale || 1;
@@ -489,6 +506,14 @@ function setupViewer() {
   cv.addEventListener('pointerup', e => {
     const d = V.drag; V.drag = null; if (!d || d.moved) return;
     const hit = hitTest(e.clientX, e.clientY); if (!hit || !hit.inImg) return;
+    if (V.anchoring) {
+      const sp = cur(), which = V.anchoring; endAnchor();
+      if (!hit.wing) { toast('Click on the wing itself.'); return; }
+      const o = hit.wing.meas.order; sp.manual.anchors = sp.manual.anchors || {};
+      sp.manual.anchors[o] = Object.assign({}, sp.manual.anchors[o], { [which]: [hit.X / sp.scale, hit.Y / sp.scale] });
+      rerunCurrent(2).then(() => toast(`${which === 'base' ? 'Base' : 'Tip'} of ${hit.wing.meas.label} set — wing length and outline updated.`));
+      return;
+    }
     if (V.drawing) {
       V.drawing.pts.push([hit.X, hit.Y]);
       if (V.drawing.pts.length === 2) {
@@ -520,6 +545,8 @@ function setupViewer() {
   $('#zIn').onclick = () => zoomAt(1.5); $('#zOut').onclick = () => zoomAt(1 / 1.5);
   $('#zFit').onclick = () => { V.zoom = 1; V.cx = 0.5; V.cy = 0.5; drawViewer(); };
   $$('#ovSeg button').forEach(b => b.onclick = () => { state.overlay = b.dataset.ov; $$('#ovSeg button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderLegend(); drawViewer(); });
+  $('#baseBtn').onclick = () => { endDraw(); endMeasure(); V.anchoring = 'base'; $('#baseBtn').textContent = 'Click the wing base…'; toast('Click the base of a wing (where it joined the body).'); };
+  $('#apexBtn').onclick = () => { endDraw(); endMeasure(); V.anchoring = 'apex'; $('#apexBtn').textContent = 'Click the wing tip…'; toast('Click the tip of a wing: the forewing apex, or the hindwing tornus/anal angle.'); };
   $('#drawBtn').onclick = () => { if (V.drawing) { endDraw(); return; } endMeasure(); V.drawing = { pts: [] }; $('#drawBtn').textContent = 'Cancel drawing'; toast('Click the centre of the eyespot disc, then its edge.'); };
   $('#scaleBtn').onclick = () => { V.measuring = { pts: [] }; $('#scaleBtn').textContent = 'Click both ends of the scale bar'; toast('Click the two ends of a scale bar or ruler on the scan.'); };
   $('#scaleCancel').onclick = endMeasure;
@@ -531,6 +558,7 @@ function setupViewer() {
   };
   $('#scaleClear').onclick = () => { const sp = cur(); if (sp) { sp.ppmmManual = null; renderAll(); } };
 }
+function endAnchor() { V.anchoring = null; $('#baseBtn').textContent = 'Set wing base'; $('#apexBtn').textContent = 'Set wing tip'; }
 function endDraw() { V.drawing = null; $('#drawBtn').textContent = 'Draw an eyespot'; drawViewer(); }
 function endMeasure() { V.measuring = null; $('#scaleForm').hidden = true; $('#scaleBtn').textContent = 'Measure scale bar'; drawViewer(); }
 function zoomAt(f, clientX, clientY) {
@@ -547,7 +575,7 @@ function renderLegend() {
   const items = state.overlay === 'darkness'
     ? `<span>Lightness L*</span><span style="display:inline-flex;align-items:center;gap:6px">0 <span class="ramp" style="width:140px;background:linear-gradient(90deg,${[0, .15, .3, .45, .6, .75, .9, 1].map(t => 'rgb(' + Core.ramp(t).map(Math.round).join(',') + ')').join(',')})"></span> 80</span><span>darker = more melanised</span>`
     : state.overlay === 'photo' ? '<span>Colour-normalised scan</span>'
-    : `<span><i style="background:rgb(62,58,66)"></i>ground</span><span><i style="background:rgb(240,140,40)"></i>orange patch</span><span><i style="background:rgb(250,205,160)"></i>speck below size limit</span><span><i style="background:rgb(36,99,235)"></i>eyespot disc</span><span><i style="background:#fff"></i>pupil</span><span><i style="background:#aaa"></i>excluded</span>`;
+    : `<span><i style="background:rgb(62,58,66)"></i>ground</span><span><i style="background:rgb(240,140,40)"></i>orange patch</span><span><i style="background:rgb(250,205,160)"></i>speck below size limit</span><span><i style="background:rgb(36,99,235)"></i>eyespot disc</span><span><i style="background:rgb(190,40,160)"></i>reduced eyespot</span><span><i style="background:transparent;border:2px dashed #e0b400"></i>possible eyespot — shift-click to measure</span><span><i style="background:#fff"></i>pupil</span><span><i style="background:#aaa"></i>excluded</span>`;
   $('#legend').innerHTML = items;
 }
 
@@ -558,7 +586,7 @@ function renderSpecimen() {
   if (!sp) return;
   if (document.activeElement !== $('#mId')) $('#mId').value = specLabel(sp);
   if (document.activeElement !== $('#mPop')) $('#mPop').value = sp.pop;
-  $('#mSex').value = sp.sex; $('#mSurf').value = sp.surface || '';
+  $('#mSex').value = sp.sex; $('#mSurf').value = sp.surface || ''; $('#mWear').value = sp.wear || '';
   if (document.activeElement !== $('#dpiOne')) $('#dpiOne').value = sp.dpiOne || '';
   if (document.activeElement !== $('#mNotes')) $('#mNotes').value = sp.notes;
   if (document.activeElement !== $('#dpiIn')) $('#dpiIn').value = state.settings.dpi;
@@ -597,7 +625,7 @@ function renderSpecimen() {
       <div class="stats3">
         <div><small>Length</small><span class="big">${fx(t.length, mode === 'mm' ? 2 : 0)}</span><small>${mode}</small></div>
         <div><small>Patches</small><span class="big">${t.nPatches}</span><small>${fx(t.orangeCover)} % orange</small></div>
-        <div><small>Eyespots</small><span class="big">${t.nEyespots}</span><small>${E.length ? 'Ø ' + E.map(e => fx(e.diamPx * k, mode === 'mm' ? 2 : 0)).join(', ') : '—'}</small></div>
+        <div><small>Eyespots</small><span class="big">${t.nEyespots}</span><small>${E.length ? 'Ø ' + E.map(e => fx(e.diamPx * k, mode === 'mm' ? 2 : 0)).join(', ') : '—'}${t.nDots ? ` · +${t.nDots} reduced` : ''}</small></div>
       </div>
       <div class="chips">
         <span class="chip"><span class="sw" style="background:rgb(${oc.join(',')})"></span>orange L* ${fx(m.orange.L)} · C* ${fx(m.orange.C)} · h ${fx(m.orange.h, 0)}°</span>
@@ -607,7 +635,10 @@ function renderSpecimen() {
         <span class="chip">basal third L* ${fx(m.basalL)}</span>
       </div>
       <div class="row" style="gap:8px;align-items:flex-end">${Ch.spark(m.profile.L, { w: 170, h: 44, lo: 10, hi: 70, color: 'var(--accent)' })}<span class="small muted">lightness L* from base to apex</span></div>
+      ${(w.checks || []).length ? `<p class="small" style="margin:0;color:var(--warn)">${w.checks.length} possible eyespot${w.checks.length > 1 ? 's' : ''} not confirmed (dashed ring) — shift-click to measure, or ignore.</p>` : ''}
       ${dmgHint(sp, w, r)}
+      ${m.anchored ? `<p class="small" style="margin:0">Base/tip set by hand. <button type="button" class="btn small ghost" data-unanchor="${m.order}">Use automatic</button></p>` : ''}
+      <label class="check"><input type="checkbox" data-attack="${m.order}"${sp.manual.attack && sp.manual.attack[m.order] ? ' checked' : ''}><span>Attack mark (beak or bite: V-shaped notch or symmetric damage)</span></label>
       <label class="f">Use this wing for<select data-use="${m.order}"><option value="all"${!m.excluded && !isDamaged(sp, m) ? ' selected' : ''}>all measurements</option><option value="pattern"${!m.excluded && isDamaged(sp, m) ? ' selected' : ''}>pattern and colour only (outline damaged)</option><option value="none"${m.excluded ? ' selected' : ''}>nothing (exclude)</option></select></label>
     </article>`;
   }).join('');
@@ -634,7 +665,10 @@ function renderElements() {
   const rowsP = w.patches.map(p => { const C = Math.hypot(p.a, p.b); let hh = Math.atan2(p.b, p.a) * 180 / Math.PI; if (hh < 0) hh += 360;
     return `<tr data-el="patch" data-id="${p.id}"><td><label class="check"><input type="checkbox" data-toggle="patch:${p.id}"${p.excluded ? '' : ' checked'}> P${p.id}</label></td><td>orange patch${p.hasEyespot ? ' (eyespot surround)' : ''}</td>
     <td class="n">${fx(p.areaPx * k * k, dA)}</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="n">${fx(p.dist, 2)}</td><td class="n">${fx(p.L)}</td><td class="n">${fx(C)}</td><td class="n">${fx(hh, 0)}</td></tr>`; }).join('');
-  $('#elTable').innerHTML = `<thead><tr><th>Element</th><th>Type</th><th class="n">Area (${u2})</th><th class="n">Disc Ø (${u})</th><th class="n">Pupil Ø</th><th class="n">Surround Ø</th><th class="n">Ring found</th><th class="n">Distance from base</th><th class="n">L*</th><th class="n">C*</th><th class="n">h°</th></tr></thead><tbody>${rowsE}${rowsP}</tbody>`;
+  const rowsD = (w.dots || []).map(d => `<tr data-el="dot" data-id="${d.id}"><td><label class="check"><input type="checkbox" data-toggle="dot:${d.id}"${d.excluded ? '' : ' checked'}> R${d.id}</label></td><td>reduced eyespot (dark dot in patch P${d.patchId})</td>
+    <td class="n">${fx(d.areaPx * k * k, dA)}</td><td class="n">${fx(d.diamPx * k, dL)}</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="n">${fx(d.L)}</td><td class="n">–</td><td class="n">–</td></tr>`).join('')
+    + (w.checks || []).map(c => `<tr><td>?</td><td style="color:var(--warn)">possible eyespot not confirmed — shift-click its centre to measure it</td><td class="n">${fx(c.areaPx * k * k, dA)}</td><td class="n">${fx(c.diamPx * k, dL)}</td><td class="n" colspan="7"></td></tr>`).join('');
+  $('#elTable').innerHTML = `<thead><tr><th>Element</th><th>Type</th><th class="n">Area (${u2})</th><th class="n">Disc Ø (${u})</th><th class="n">Pupil Ø</th><th class="n">Surround Ø</th><th class="n">Ring found</th><th class="n">Distance from base</th><th class="n">L*</th><th class="n">C*</th><th class="n">h°</th></tr></thead><tbody>${rowsE}${rowsD}${rowsP}</tbody>`;
 }
 // ---- detection settings
 const SLIDERS = [
@@ -736,7 +770,7 @@ const fmtP = p => (!fin(p) ? '–' : p < 0.001 ? '< 0.001' : p.toFixed(3));
 function renderPopulations() {
   const list = individuals(), mode = unitMode(), by = state.cmp.by;
   $('#cTrait').innerHTML = traitOptions(state.cmp.trait);
-  $('#sX').innerHTML = traitOptions(state.cmp.x); $('#sY').innerHTML = traitOptions(state.cmp.y);
+  $('#aY').innerHTML = traitOptions(state.cmp.y, t => t.key !== state.cmp.x); $('#aScale').value = state.cmp.scale; $('#cSize').checked = state.cmp.sizeCorr;
   $('#cBy').value = by;
   const groups = groupsFor(list, by);
   const empty = $('#popEmpty');
@@ -748,12 +782,21 @@ function renderPopulations() {
   if (state.cmp.surface === 'all' && surfs.size > 1) { empty.hidden = false; empty.innerHTML = 'These specimens mix uppersides and undersides (or scans with no surface set). The two sides carry different patterns — choose one surface above before comparing.'; }
   const uncal = mode === 'mm' ? list.filter(sp => !pxPerMm(sp)) : [];
   if (uncal.length) { empty.hidden = false; empty.innerHTML = `${uncal.length} specimen${uncal.length === 1 ? ' has' : 's have'} no scale (${uncal.slice(0, 3).map(sp => esc(specLabel(sp))).join(', ')}${uncal.length > 3 ? '…' : ''}), so ${uncal.length === 1 ? 'it is' : 'they are'} left out of size traits (mm). Enter the scan dpi or measure a scale bar to include ${uncal.length === 1 ? 'it' : 'them'}.`; }
-  const data = list.map(sp => ({ sp, g: groupOf(sp, by), t: indiv(sp, mode) }));
+  const data = list.map(sp => ({ sp, g: groupOf(sp, by), t: Object.assign(indiv(sp, mode), covOf(sp)) }));
   const key = state.cmp.trait, T = TRAIT[key], u = uLabel(T.u, mode);
   $('#cTitle').textContent = traitLabel(key, mode);
-  const per = groups.map(g => ({ ...g, pts: data.filter(d => d.g === g.name && fin(d.t[key])).map(d => ({ v: d.t[key], id: d.sp.id, label: specLabel(d.sp) })) }));
-  $('#cStats').innerHTML = statLine(per.map(g => g.pts.map(p => p.v))).html;
-  Ch.strip($('#stripFig'), { groups: per, unit: u, yLabel: traitLabel(key, mode), fmt: v => v.toFixed(T.d), aria: traitLabel(key, mode) + ' by group' });
+  // optional allometric size correction (Lleonart et al. 2000): Y* = Y · (X̄ / X)^b, b = common within-group slope of log Y on log X
+  let corr = null, corrNote = '';
+  if (state.cmp.sizeCorr) {
+    const sx = TRAIT[state.cmp.x] ? state.cmp.x : 'F.length';
+    corr = sizeCorrection(data, groups, key, sx);
+    corrNote = corr ? ` · <b>size-corrected</b> to ${esc(TRAIT[sx].short)} = ${fx(Math.exp(corr.lxbar), TRAIT[sx].d)} ${esc(uLabel(TRAIT[sx].u, mode))} with common slope b = ${fx(corr.b, 2)}`
+      : ' · size correction not possible for this trait (needs positive values, a size measure different from the trait, and at least 3 specimens)';
+  }
+  const val = d => (corr ? corr.fn(d) : d.t[key]);
+  const per = groups.map(g => ({ ...g, pts: data.filter(d => d.g === g.name && fin(val(d))).map(d => ({ v: val(d), id: d.sp.id, label: specLabel(d.sp) })) }));
+  $('#cStats').innerHTML = statLine(per.map(g => g.pts.map(p => p.v))).html + corrNote;
+  Ch.strip($('#stripFig'), { groups: per, unit: u, yLabel: traitLabel(key, mode) + (corr ? ', size-corrected' : ''), fmt: v => v.toFixed(T.d), aria: traitLabel(key, mode) + ' by group' });
   $('#cLegend').innerHTML = groups.length > 1 ? groups.map(g => `<span>${Ch.shape ? `<svg width="14" height="14" style="vertical-align:-2px;margin-right:5px">${Ch.shape(g.shape, 7, 7, 5, g.color, '')}</svg>` : ''}${esc(g.name)}</span>`).join('') : '';
   // trait table
   const rows = TRAITS.map(tr => {
@@ -769,9 +812,10 @@ function renderPopulations() {
   const q = St.bh(rows.map(r => r.p));
   $('#traitTable').innerHTML = `<thead><tr><th>Trait</th>${groups.map(g => `<th class="n"><svg width="12" height="12" style="vertical-align:-1px;margin-right:4px">${Ch.shape(g.shape, 6, 6, 4.5, g.color, '')}</svg>${esc(g.name)}</th>`).join('')}<th class="n">p</th><th class="n">q</th><th class="n">Effect</th></tr></thead><tbody>`
     + rows.map((r, i) => `<tr data-trait="${r.tr.key}" class="${r.tr.key === key ? 'sel' : ''}" style="cursor:pointer"><td>${esc(traitLabel(r.tr.key, mode))}</td>${r.gv.map(v => `<td class="n">${v.length ? fx(mean(v), r.tr.d) + (v.length > 1 ? ' ± ' + fx(St.sd(v), r.tr.d) : '') + ` <span class="muted">(${v.length})</span>` : '–'}</td>`).join('')}<td class="n">${fmtP(r.p)}</td><td class="n"${fin(q[i]) && q[i] < 0.05 ? ' style="font-weight:600"' : ''}>${fmtP(q[i])}</td><td class="n">${r.eff}</td></tr>`).join('') + '</tbody>';
-  // scatter
-  const xs = state.cmp.x, ys = state.cmp.y;
-  Ch.scatter($('#scatFig'), { groups, pts: data.map(d => ({ x: d.t[xs], y: d.t[ys], g: d.g, id: d.sp.id, label: specLabel(d.sp) })), xLabel: traitLabel(xs, mode), yLabel: traitLabel(ys, mode), xName: TRAIT[xs].short, yName: TRAIT[ys].short, empty: 'Needs specimens with both traits measured.' });
+  renderAllometry(data, groups, mode);
+  renderShape(list, groups, mode);
+  renderWearAttack(list, groups);
+  renderSurfaces(mode);
   // PCA
   const PK = ['F.length', 'F.orangeCover', 'F.nPatches', 'F.eyeRel', 'F.orangeC', 'F.groundL', 'F.melanised', 'F.basalL', 'H.length', 'H.orangeCover', 'H.nEyespots', 'H.eyeRel', 'H.orangeC', 'H.groundL', 'H.melanised', 'H.basalL'];
   const X = data.map(d => PK.map(k => d.t[k]));
@@ -786,6 +830,206 @@ function renderPopulations() {
   } else {
     $('#pcaNote').textContent = 'Appears with three or more specimens.'; $('#pcaFig').innerHTML = ''; $('#pcaTable').innerHTML = '';
   }
+}
+
+// ============================================================ WING SHAPE (outline semilandmarks)
+function shapeData(list, t) {
+  const items = [];
+  for (const sp of list) for (const w of sp.res.wings) {
+    const m = w.meas; if (m.type !== t || m.excluded || isDamaged(sp, m) || !w.outline) continue;
+    items.push({ sp, w, conf: w.outline.norm });
+  }
+  if (items.length < 2) return null;
+  const G = St.gpa(items.map(i => i.conf));
+  items.forEach((it, k) => { it.al = G.aligned[k]; it.cs = G.centroidSize[k]; });
+  return { items, mean: G.mean, k: items[0].conf.length / 2 };
+}
+function renderShape(list, groups, mode) {
+  const t = state.shape.wing, by = state.cmp.by;
+  $$('#shWing button').forEach(b => b.setAttribute('aria-pressed', b.dataset.w === t));
+  const D = shapeData(list, t), fig = $('#shapeFig');
+  if (!D) { $('#shapeStats').innerHTML = 'Needs at least two undamaged wings of this type.'; fig.innerHTML = ''; $('#shapePca').innerHTML = ''; $('#shapeTable').innerHTML = ''; return; }
+  // one configuration per specimen: mean of its left and right wings
+  const bySp = new Map();
+  for (const it of D.items) { if (!bySp.has(it.sp.id)) bySp.set(it.sp.id, { sp: it.sp, list: [] }); bySp.get(it.sp.id).list.push(it); }
+  const specs = Array.from(bySp.values()).map(o => ({ sp: o.sp, g: groupOf(o.sp, by), conf: St.meanConf(o.list.map(i => i.al)),
+    cs: St.mean(o.list.map(i => i.cs * lenK(o.sp, mode))), asym: o.list.length === 2 ? St.pdist(o.list[0].al, o.list[1].al) : NaN }));
+  const gNames = groups.map(g => g.name).filter(n => specs.some(s0 => s0.g === n));
+  const T = specs.length >= 4 && gNames.length >= 2 ? St.shapeTest(specs.map(s0 => s0.conf), specs.map(s0 => s0.g), 999) : null;
+  $('#shapeStats').innerHTML = `${specs.length} specimens, ${D.items.length} ${WT[t].toLowerCase()}s, ${D.k} outline points. `
+    + (T ? `Shape differs between groups? Share of shape variance explained R² = <b>${fx(T.r2, 3)}</b>, permutation p = <b>${fmtP(T.p)}</b> (999 permutations).` : 'Needs two groups and at least four specimens for a test.');
+  // mean outlines, oriented with the base→tip axis horizontal, differences exaggerated
+  const ex = state.shape.exag, grand = D.mean, k = D.k, n = k / 2;
+  const ang = Math.atan2(grand[2 * n + 1] - grand[1], grand[2 * n] - grand[0]), ca = Math.cos(Math.PI - ang), sa = Math.sin(Math.PI - ang);
+  const orient = c => { const o = []; for (let i = 0; i < k; i++) { const x = c[2 * i], y = c[2 * i + 1]; o.push(ca * x - sa * y, sa * x + ca * y); } return o; };
+  const curves = [{ name: 'all specimens', color: 'var(--ink-2)', conf: orient(grand), w: 1.5 }];
+  for (const g of groups) {
+    const L = specs.filter(s0 => s0.g === g.name); if (!L.length) continue;
+    const gm = St.meanConf(L.map(s0 => s0.conf)), e = Array.from(gm, (v, i) => grand[i] + ex * (v - grand[i]));
+    curves.push({ name: g.name, color: g.color, conf: orient(e), w: 2.5 });
+  }
+  Ch.bindTips(fig);
+  const draw = () => {
+    const W = fig.clientWidth, H = fig.clientHeight || 320; if (W < 50) return;
+    const all = curves.flatMap(c => c.conf); let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < all.length; i += 2) { x0 = Math.min(x0, all[i]); x1 = Math.max(x1, all[i]); y0 = Math.min(y0, all[i + 1]); y1 = Math.max(y1, all[i + 1]); }
+    const sc = Math.min((W - 24) / (x1 - x0), (H - 24) / (y1 - y0)), ox = (W - (x1 - x0) * sc) / 2 - x0 * sc, oy = (H - (y1 - y0) * sc) / 2 - y0 * sc;
+    let svg = `<svg width="${W}" height="${H}" role="img" aria-label="Mean wing outlines by group">`;
+    for (const c of curves) {
+      const d = []; for (let i = 0; i < c.conf.length; i += 2) d.push((i ? 'L' : 'M') + (c.conf[i] * sc + ox).toFixed(1) + ',' + (c.conf[i + 1] * sc + oy).toFixed(1));
+      svg += `<path d="${d.join('')}Z" fill="none" stroke="${c.color}" stroke-width="${c.w}" stroke-linejoin="round" data-tip="${esc('<b>' + esc(c.name) + '</b> mean outline')}"/>`;
+    }
+    const b0 = curves[0].conf; svg += `<circle cx="${b0[0] * sc + ox}" cy="${b0[1] * sc + oy}" r="4" fill="var(--eye)"/><circle cx="${b0[2 * n] * sc + ox}" cy="${b0[2 * n + 1] * sc + oy}" r="4" fill="var(--eye)"/>`;
+    fig.innerHTML = svg + '</svg>';
+  };
+  if (fig._ro) fig._ro.disconnect(); fig._ro = new ResizeObserver(draw); fig._ro.observe(fig); draw();
+  $('#shLegend').innerHTML = curves.map(c => `<span><i style="background:${c.color};height:3px;border:0;width:18px"></i>${esc(c.name)}</span>`).join('') + '<span><i style="background:var(--eye);border-radius:50%;width:9px;height:9px;border:0"></i>base and tip</span>';
+  // PCA of shape
+  if (specs.length >= 3) {
+    const P = St.pcaCov(specs.map(s0 => Array.from(s0.conf)));
+    Ch.scatter($('#shapePca'), { groups, zeroCross: true, pts: specs.map((s0, i) => ({ x: P.scores[i][0], y: P.scores[i][1], g: s0.g, id: s0.sp.id, label: specLabel(s0.sp) })),
+      xLabel: `shape PC1 (${fx(P.explained[0] * 100, 0)} %)`, yLabel: `shape PC2 (${fx(P.explained[1] * 100, 0)} %)`, xName: 'PC1', yName: 'PC2', valX: v => v.toFixed(4), valY: v => v.toFixed(4) });
+  } else $('#shapePca').innerHTML = '<p class="empty-fig">Needs three or more specimens.</p>';
+  const cu = mode === 'mm' ? 'mm' : 'px';
+  $('#shapeTable').innerHTML = `<thead><tr><th>Group</th><th class="n">Specimens</th><th class="n">Centroid size (${cu})</th><th class="n">Shape spread (mean Procrustes distance to group mean)</th><th class="n">Left–right shape asymmetry (Procrustes distance)</th></tr></thead><tbody>`
+    + groups.map(g => { const L = specs.filter(s0 => s0.g === g.name); if (!L.length) return ''; const gm = St.meanConf(L.map(s0 => s0.conf));
+      return `<tr><td>${esc(g.name)}</td><td class="n">${L.length}</td><td class="n">${fx(St.mean(L.map(s0 => s0.cs).filter(fin)), 2)}</td><td class="n">${fx(St.mean(L.map(s0 => St.pdist(s0.conf, gm))), 4)}</td><td class="n">${fx(St.mean(L.map(s0 => s0.asym).filter(fin)), 4)} <span class="muted">(${L.filter(s0 => fin(s0.asym)).length})</span></td></tr>`; }).join('') + '</tbody>';
+}
+function csvShape() {
+  const mode = unitMode(), rows = []; let kmax = 0;
+  for (const sp of state.specs) if (sp.res) for (const w of sp.res.wings) {
+    if (!w.outline) continue; const k = lenK(sp, mode), c = w.outline.norm.map(v => v * k); kmax = Math.max(kmax, c.length / 2);
+    rows.push([specLabel(sp), sp.name, sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, w.meas.side, w.meas.type === 'F' ? 'forewing' : 'hindwing', w.meas.excluded ? 1 : 0, isDamaged(sp, w.meas) ? 1 : 0, w.meas.anchored ? 1 : 0, mode].concat(c));
+  }
+  const head = ['specimen', 'file', 'population', 'sex', 'surface', 'wing', 'side', 'type', 'excluded', 'pattern_only', 'anchors_by_hand', 'units'];
+  for (let i = 1; i <= kmax; i++) head.push('x' + i, 'y' + i);
+  return toCsv(head, rows);
+}
+
+// ============================================================ WEAR, ATTACK MARKS, SURFACES
+function fisher2x2(a, b, c, d) { // two-sided Fisher exact test
+  const n = a + b + c + d, r1 = a + b, c1 = a + c;
+  const lf = k => St.lgamma(k + 1);
+  const pr = x => Math.exp(lf(r1) + lf(n - r1) + lf(c1) + lf(n - c1) - lf(n) - lf(x) - lf(r1 - x) - lf(c1 - x) - lf(n - r1 - c1 + x));
+  const p0 = pr(a); let p = 0;
+  for (let x = Math.max(0, r1 + c1 - n); x <= Math.min(r1, c1); x++) { const q = pr(x); if (q <= p0 * (1 + 1e-7)) p += q; }
+  return Math.min(1, p);
+}
+function renderWearAttack(list, groups) {
+  const rows = groups.map(g => {
+    const L = list.filter(sp => groupOf(sp, state.cmp.by) === g.name);
+    const scored = L.filter(sp => sp.wear), hw = L.reduce((s, sp) => s + sp.res.wings.filter(w => w.meas.type === 'H' && !w.meas.excluded).length, 0);
+    const hwA = L.reduce((s, sp) => s + sp.res.wings.filter(w => w.meas.type === 'H' && sp.manual.attack && sp.manual.attack[w.meas.order]).length, 0);
+    const withA = L.filter(sp => attackCount(sp) > 0).length;
+    return { g, n: L.length, wear: scored.length ? St.mean(scored.map(sp => sp.wear)) : NaN, nw: scored.length, withA, hw, hwA };
+  });
+  let test = '';
+  const r2 = rows.filter(r => r.n);
+  if (r2.length === 2) { const [A, B] = r2; test = `Specimens with attack marks, ${esc(A.g.name)} vs ${esc(B.g.name)}: Fisher’s exact p = <b>${fmtP(fisher2x2(A.withA, A.n - A.withA, B.withA, B.n - B.withA))}</b>.`; }
+  else if (r2.length > 2) test = 'With more than two groups, compare the proportions in R (e.g. a binomial GLM with wear as covariate).';
+  $('#waNote').innerHTML = test + ' Attack marks are scored by hand on each wing card; wear in the specimen fields (or a <code>wear</code> column in the specimen table). Older, more worn butterflies have had more time to be attacked, so compare marks at similar wear.';
+  $('#waTable').innerHTML = `<thead><tr><th>Group</th><th class="n">Specimens</th><th class="n">Mean wear (scored)</th><th class="n">With an attack mark</th><th class="n">Hindwings marked</th></tr></thead><tbody>`
+    + rows.filter(r => r.n).map(r => `<tr><td>${esc(r.g.name)}</td><td class="n">${r.n}</td><td class="n">${r.nw ? fx(r.wear, 2) + ` <span class="muted">(${r.nw})</span>` : '–'}</td><td class="n">${r.withA} <span class="muted">(${fx(100 * r.withA / r.n, 0)} %)</span></td><td class="n">${r.hwA} / ${r.hw}</td></tr>`).join('') + '</tbody>';
+}
+// Upperside and underside scans of the same specimen are paired by specimen ID (and population)
+function renderSurfaces(mode) {
+  const all = state.specs.filter(sp => sp.res && sp.res.wings.some(w => !w.meas.excluded));
+  const key = sp => (specLabel(sp) + '|' + (sp.pop || '')).toLowerCase();
+  const D = new Map(), Vv = new Map();
+  for (const sp of all) { if (sp.surface === 'D') D.set(key(sp), sp); if (sp.surface === 'V') Vv.set(key(sp), sp); }
+  const pairs = Array.from(D.keys()).filter(k => Vv.has(k)).map(k => ({ d: D.get(k), v: Vv.get(k) }));
+  const card = $('#surfCard');
+  if (!pairs.length) { $('#surfNote').innerHTML = 'Give the upperside and underside scans of a butterfly the same specimen ID (and population) and set their surfaces; the pairs appear here. ' + (all.some(sp => sp.surface) ? '' : 'No scan has a surface set yet.'); $('#surfFig').innerHTML = ''; $('#surfTable').innerHTML = ''; return; }
+  const by = state.cmp.by, groups = groupsFor(pairs.map(p => p.d), by), tk = state.cmp.trait, T = TRAIT[tk];
+  const P = pairs.map(p => ({ g: groupOf(p.d, by), id: p.d.id, label: specLabel(p.d), x: indiv(p.d, mode)[tk], y: indiv(p.v, mode)[tk] }));
+  const ok = P.filter(p => fin(p.x) && fin(p.y));
+  const r = ok.length >= 3 ? St.regress(ok.map(p => p.x), ok.map(p => p.y)) : null;
+  $('#surfNote').innerHTML = `${pairs.length} specimen${pairs.length === 1 ? '' : 's'} scanned on both surfaces. Trait: <b>${esc(traitLabel(tk, mode))}</b> (chosen at the top of this tab)` + (r ? `; correlation between surfaces r = <b>${fx(Math.sign(r.b) * Math.sqrt(r.r2), 2)}</b> (n = ${r.n}).` : '.');
+  Ch.scatter($('#surfFig'), { groups, pts: ok.map(p => ({ x: p.x, y: p.y, g: p.g, id: p.id, label: p.label })), xLabel: 'upperside', yLabel: 'underside', xName: 'upperside', yName: 'underside', empty: 'This trait is missing on one of the two surfaces for every pair.' });
+  // which traits differ between populations on each surface? η² from one-way ANOVA
+  const eta = (side) => tr => { const gv = groups.map(g => pairs.filter(p => groupOf(p.d, by) === g.name).map(p => indiv(side === 'd' ? p.d : p.v, mode)[tr.key]).filter(fin)).filter(v => v.length >= 2); const a = gv.length >= 2 ? St.anovaF(gv) : null; return a ? a.eta2 : NaN; };
+  const rows = TRAITS.map(tr => { const xs = pairs.map(p => [indiv(p.d, mode)[tr.key], indiv(p.v, mode)[tr.key]]).filter(q => fin(q[0]) && fin(q[1])); const rr = xs.length >= 3 ? St.regress(xs.map(q => q[0]), xs.map(q => q[1])) : null; return { tr, n: xs.length, r: rr ? Math.sign(rr.b) * Math.sqrt(rr.r2) : NaN, ed: eta('d')(tr), ev: eta('v')(tr) }; }).filter(r0 => r0.n);
+  $('#surfTable').innerHTML = `<thead><tr><th>Trait</th><th class="n">Pairs</th><th class="n">r between surfaces</th><th class="n">Population effect η², upperside</th><th class="n">η², underside</th></tr></thead><tbody>` + rows.map(r0 => `<tr><td>${esc(traitLabel(r0.tr.key, mode))}</td><td class="n">${r0.n}</td><td class="n">${fx(r0.r, 2)}</td><td class="n">${fx(r0.ed, 2)}</td><td class="n">${fx(r0.ev, 2)}</td></tr>`).join('') + '</tbody>';
+}
+
+// ============================================================ COVARIATES
+function covOf(sp) {
+  const o = { 'cov.wear': +sp.wear || NaN, 'cov.attack': attackCount(sp) };
+  for (const [k, v] of Object.entries(sp.cov || {})) o['cov.' + k] = v;
+  return o;
+}
+function attackCount(sp) { return sp.res ? sp.res.wings.filter(w => sp.manual.attack && sp.manual.attack[w.meas.order]).length : 0; }
+function covNames() { const n = new Set(); for (const sp of state.specs) for (const k of Object.keys(sp.cov || {})) n.add(k); return Array.from(n).sort(); }
+function info(key) { // trait or covariate description
+  if (TRAIT[key]) return TRAIT[key];
+  const nm = key.replace(/^cov\./, ''), lab = nm === 'wear' ? 'wear score (1–4)' : nm === 'attack' ? 'attack-marked wings' : nm;
+  return { key, label: lab, short: lab, u: '', d: 2, cov: true };
+}
+const infoLabel = (key, mode) => (TRAIT[key] ? traitLabel(key, mode) : info(key).label);
+
+// ============================================================ ALLOMETRY
+const DIM = { L: 1, A: 2 };
+function logPairs(data, ykey, xkey) {
+  return data.filter(d => d.t[ykey] > 0 && d.t[xkey] > 0).map(d => ({ d, lx: Math.log(d.t[xkey]), ly: Math.log(d.t[ykey]) }));
+}
+function sizeCorrection(data, groups, ykey, xkey) {
+  if (ykey === xkey) return null;
+  const P = logPairs(data, ykey, xkey); if (P.length < 3) return null;
+  const G = groups.map(g => P.filter(p => p.d.g === g.name)).filter(a => a.length >= 2);
+  let b;
+  if (G.length >= 2) { const a = St.ancova(G.map(a => ({ x: a.map(p => p.lx), y: a.map(p => p.ly) }))); if (!a) return null; b = a.commonSlope; }
+  else { const r = St.regress(P.map(p => p.lx), P.map(p => p.ly)); if (!r) return null; b = r.b; }
+  const lxbar = St.mean(P.map(p => p.lx));
+  return { b, lxbar, fn: d => (d.t[ykey] > 0 && d.t[xkey] > 0 ? d.t[ykey] * Math.exp(b * (lxbar - Math.log(d.t[xkey]))) : NaN) };
+}
+function renderAllometry(data, groups, mode) {
+  // x choices: wing size, plus wear and imported covariates (linear axes only)
+  const xopts = [['F.length', 'Forewing length'], ['H.length', 'Hindwing length'], ['F.area', 'Forewing area'], ['H.area', 'Hindwing area'], ['cov.wear', 'Wear score'], ...covNames().map(c => ['cov.' + c, c])];
+  if (!xopts.some(o => o[0] === state.cmp.x)) state.cmp.x = 'F.length';
+  $('#aX').innerHTML = xopts.map(([k, l]) => `<option value="${esc(k)}"${k === state.cmp.x ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  const xk = state.cmp.x, yk = state.cmp.y, TX = info(xk), TY = TRAIT[yk], log = state.cmp.scale === 'log' && !TX.cov;
+  $('#aScale').disabled = !!TX.cov;
+  const tr = v => (log ? Math.log(v) : v), un = v => (log ? Math.exp(v) : v);
+  const pts = data.filter(d => (log ? d.t[xk] > 0 && d.t[yk] > 0 : fin(d.t[xk]) && fin(d.t[yk])))
+    .map(d => ({ x: tr(d.t[xk]), y: tr(d.t[yk]), g: d.g, id: d.sp.id, label: specLabel(d.sp) }));
+  const iso = TX.cov ? NaN : log && DIM[TY.u] && DIM[TX.u] ? DIM[TY.u] / DIM[TX.u] : log ? 0 : NaN;
+  const per = groups.map(g => { const p = pts.filter(q => q.g === g.name); return { g, p, r: p.length >= 3 ? St.regress(p.map(q => q.x), p.map(q => q.y)) : null }; });
+  const pooled = pts.length >= 3 ? St.regress(pts.map(q => q.x), pts.map(q => q.y)) : null;
+  const lines = [];
+  if (pooled && per.filter(q => q.r).length !== 1) lines.push({ x0: pooled.xmin, y0: pooled.a + pooled.b * pooled.xmin, x1: pooled.xmax, y1: pooled.a + pooled.b * pooled.xmax, color: 'var(--ink-2)', width: 1.5 });
+  for (const q of per) if (q.r) lines.push({ x0: q.r.xmin, y0: q.r.a + q.r.b * q.r.xmin, x1: q.r.xmax, y1: q.r.a + q.r.b * q.r.xmax, color: q.g.color, width: 2.5 });
+  const sig = v => { const a = Math.abs(v); return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : v.toPrecision(2); };
+  const xu = uLabel(TX.u, mode), yu = uLabel(TY.u, mode);
+  Ch.scatter($('#scatFig'), { groups, pts, lines, xLabel: infoLabel(xk, mode) + (log ? ', log scale' : ''), yLabel: traitLabel(yk, mode) + (log ? ', log scale' : ''),
+    xName: TX.short, yName: TY.short, tickX: t => sig(un(t)), tickY: t => sig(un(t)), valX: v => sig(un(v)) + (xu ? ' ' + xu : ''), valY: v => sig(un(v)) + (yu ? ' ' + yu : ''),
+    empty: log ? 'Needs specimens with both values above zero.' : 'Needs specimens with both values measured.' });
+  $('#aLegend').innerHTML = (groups.length > 1 ? groups.map(g => `<span><svg width="14" height="14" style="vertical-align:-2px;margin-right:5px">${Ch.shape(g.shape, 7, 7, 5, g.color, '')}</svg>${esc(g.name)}</span>`).join('') : '')
+    + (pooled && per.filter(q => q.r).length !== 1 ? '<span><i style="background:var(--ink-2);height:2px;width:16px;border:0"></i>all specimens</span>' : '');
+  // ANCOVA
+  const G = per.filter(q => q.p.length >= 2).map(q => ({ x: q.p.map(p => p.x), y: q.p.map(p => p.y) }));
+  const A = G.length >= 2 ? St.ancova(G) : null;
+  let line = '';
+  if (A) {
+    line = `Slopes differ between groups? F(${A.slopeDf[0]}, ${A.slopeDf[1]}) = <b>${fx(A.slopeF, 2)}</b>, p = <b>${fmtP(A.slopeP)}</b>. `;
+    line += A.slopeP < 0.05 ? 'Yes — the groups scale differently with size, so compare slopes rather than size-corrected means.'
+      : `Common slope b = <b>${fx(A.commonSlope, 3)}</b> ± ${fx(A.commonSE, 3)}${fin(iso) ? ` (isometry ${iso})` : ''}. Groups differ at the same size? F(${A.groupDf[0]}, ${A.groupDf[1]}) = <b>${fx(A.groupF, 2)}</b>, p = <b>${fmtP(A.groupP)}</b>.`;
+  } else if (pooled) line = `All specimens: slope b = <b>${fx(pooled.b, 3)}</b> (95 % CI ${fx(pooled.lo, 3)} to ${fx(pooled.hi, 3)}), r² = ${fx(pooled.r2, 2)}, n = ${pooled.n}. Groups with two or more specimens each are needed to compare slopes.`;
+  else line = 'Needs at least three specimens with both measurements.';
+  $('#aStatsA').innerHTML = line;
+  const tcol = (r) => { if (!r || !fin(iso)) return '–'; const t = (r.b - iso) / r.se; return fmtP(St.tP(t, r.n - 2)); };
+  const rowsH = per.concat(pooled && per.filter(q => q.r).length > 1 ? [{ g: { name: 'All specimens', shape: null }, p: pts, r: pooled }] : []).filter(q => q.p.length);
+  const adjIdx = A ? per.filter(q => q.p.length >= 2) : [];
+  $('#alloTable').innerHTML = `<thead><tr><th>Group</th><th class="n">n</th><th class="n">Slope (OLS)</th><th class="n">95 % CI</th><th class="n">p vs isometry${fin(iso) ? ` (${iso})` : ''}</th><th class="n">SMA slope</th><th class="n">r²</th><th class="n">${A && A.slopeP >= 0.05 ? 'Mean at common size' : ''}</th></tr></thead><tbody>`
+    + rowsH.map(q => {
+      const r = q.r, ai = adjIdx.indexOf(q);
+      const adj = A && A.slopeP >= 0.05 && ai >= 0 ? sig(un(A.adjusted[ai])) + (yu ? ' ' + yu : '') : '';
+      return `<tr><td>${q.g.shape ? `<svg width="12" height="12" style="vertical-align:-1px;margin-right:5px">${Ch.shape(q.g.shape, 6, 6, 4.5, q.g.color, '')}</svg>` : ''}${esc(q.g.name)}</td><td class="n">${q.p.length}</td>`
+        + (r ? `<td class="n">${fx(r.b, 3)} ± ${fx(r.se, 3)}</td><td class="n">${fx(r.lo, 2)} to ${fx(r.hi, 2)}</td><td class="n">${tcol(r)}</td><td class="n">${fx(r.sma, 3)}</td><td class="n">${fx(r.r2, 2)}</td>` : '<td class="n" colspan="5">needs 3 or more</td>')
+        + `<td class="n">${adj}</td></tr>`;
+    }).join('') + '</tbody>';
+  $('#alloNote').innerHTML = log
+    ? `On log–log axes the slope is the allometric exponent: trait ∝ size<sup>b</sup>. ${fin(iso) ? `Isometry (shape unchanged with size) is b = ${iso} here${iso === 0 ? ' — a proportion or colour that does not depend on size' : iso === 2 ? ' — an area against a length' : ''}; b above it means the trait grows faster than the wing (positive allometry), below it slower.` : ''} OLS slopes are used for the tests; the SMA (standardised major axis) slope is the usual descriptive exponent when both variables carry measurement error, and is always at least as steep. Tick <i>Correct for wing size</i> above to compare groups at a common size.`
+    : 'Linear axes: the slope is in trait units per unit of size. Use log–log axes for allometric exponents and tests of isometry.';
 }
 
 // ============================================================ ASYMMETRY
@@ -955,15 +1199,20 @@ function renderMethod() {
 <li>A disc is kept when ≥ ${Math.round(S.eyeMinRays * 100)} % of transects find a ring, the edge radii are regular (median absolute deviation ≤ ${Math.round(S.eyeMaxSpread * 100)} % of the radius) and the ring has few interruptions — two gaps facing each other mean dark ground squeezed between two patches, not an eyespot.</li>
 <li>Diameter = twice the median edge radius. Pupil = central pixels lighter than the disc by ≥ ${S.pupilDelta} L*. “Orange surround” = median distance to where orange ends along the transects (in Pararge this is the cell-bound patch around the eyespot).</li>
 <li>Hand corrections: shift-click a missed eyespot to measure it with the same transects (on sides without a coloured ring the edge is taken halfway to the ground just outside); “Draw an eyespot” records a circle you place, for discs too faded or too embedded in dark ground to measure. Both are marked in the exports.</li>
+<li>Never counted as eyespots: anything under ${(S.eyeMinDiam * 100).toFixed(1)} % of wing length. Small, round spots at least ${S.dotContrast} L* darker than the orange patch that fully encloses them (small gaps such as a crossing vein are closed first), ${(S.dotMinDiam * 100).toFixed(1)}–${(S.dotMaxDiam * 100).toFixed(1)} % of wing length, are reported separately as <b>reduced eyespots</b> (R1, R2…); smaller dark specks are ignored. Larger enclosed dark spots that fail the eyespot test are only <b>flagged</b> as possible eyespots (dashed ring) and never counted unless you shift-click them.</li>
 <li>Eyespots are numbered top to bottom in the image. If a specimen has an eyespot missing, numbering shifts — check eyespot counts before comparing eyespot 1, 2 and 3 between groups.</li></ul>
 <h3>4 · Colour and melanin</h3>
 <ul><li>Orange colour = mean L*, a*, b* of patch pixels (C* and h from the mean a*, b*). Ground = all wing pixels that are neither orange nor eyespot (includes basal hair and veins).</li>
 <li>Melanised area = share of wing pixels darker than L* ${S.darkL}. Basal / distal thirds use distance from the wing base, the part of the wing that matters most for basking and heat gain.</li>
 <li>RGB from a flatbed scanner is a proxy for pigment: it is device-dependent, blind to UV, and hairs on the wing base raise lightness. Treat colour as a relative measure within one scanner set-up.</li></ul>
 <h3>5 · Comparisons</h3>
-<ul><li>Record which surface each scan shows: upperside and underside patterns are not comparable, so compare one surface at a time (Surface filter in Populations; it applies to every comparison tab).</li>
+<ul><li>On underside scans the butterfly lies turned over, so its left wings appear on the right of the image; marking a scan “Underside” relabels the wings accordingly, so left and right always mean the butterfly’s own sides. Scans of both surfaces of one butterfly are paired by specimen ID (and population).</li>
+<li>Wear (1 fresh – 4 very worn), attack marks (per wing) and any numeric column of the specimen table (altitude, latitude, temperature, capture date as day of year) can be compared between groups or used as x in the regression panel, e.g. basal lightness against altitude for thermal melanism.</li>
+<li>Record which surface each scan shows: upperside and underside patterns are not comparable, so compare one surface at a time (Surface filter in Populations; it applies to every comparison tab).</li>
 <li>A wing marked “pattern and colour only” keeps its eyespots and colours but drops outline-based traits (length, area, shape, patch count and area, % orange, % melanised), which a notch or tear would bias.</li>
 <li>Specimen values are the mean of left and right wings (excluded wings left out). Tests are exploratory: Welch’s t (two groups) or one-way ANOVA, with a permutation p (2,999 shuffles) that does not assume normality, and Benjamini–Hochberg q across traits.</li>
+<li>Wing shape: the smoothed outline (fringe hairs removed) carries 60 semilandmarks, 30 evenly spaced from the wing base to the tip along one margin and 30 back along the other; right-hand wings in the image are mirrored. Base and tip are found automatically (base = point nearest the body position, tip = farthest point from it) and can be set by hand; the forewing apex is a reliable anchor, the hindwing “tip” (farthest point) is not on damaged wings — check it. Configurations are superimposed by generalised Procrustes analysis; a specimen's shape is the mean of its two sides. The between-group test permutes group labels on the sum of squared Procrustes distances of group means to the grand mean (R² = share of shape variance). Left–right shape asymmetry is the Procrustes distance between the two sides; compare it with re-scans of the same wings, since outline digitising error is of the same order.</li>
+<li>Allometry: ln(trait) regressed on ln(wing size) per group (OLS slope with 95 % CI and a t-test against the isometric slope — 1 for a length on a length, 2 for an area on a length, 0 for proportions and colours — plus the SMA slope). An ANCOVA tests whether slopes differ between groups (group × size interaction) and, if they do not, whether groups differ at the same size, giving group means at the common mean size. “Correct for wing size” rescales each value to the mean size with the common within-group slope (Y* = Y · (X̄/X)<sup>b</sup>, Lleonart et al. 2000).</li>
 <li>Asymmetry: signed L − R per specimen; directional asymmetry tested against zero; FA1 = mean |L − R|, FA2 = |L − R| relative to trait size.</li>
 <li>Pattern maps register each wing by a similarity transform (centroid, centroid→base direction, √area), mirror right wings, then refine rotation, scale and position by maximising overlap of outline and orange with the mean of all wings (two passes). Maps average the presence of orange or eyespot per pixel.</li></ul>
 <h3>Scanning protocol that makes this reliable</h3>
@@ -979,7 +1228,18 @@ d &lt;- read.csv("wing-individuals.csv")
 m &lt;- lm(HW_eyeMax_mm ~ population + sex + FW_length_mm, data = d)
 anova(m)
 # allometry: does eyespot size scale with wing size differently between populations?
-summary(lm(log(HW_eyeMax_mm) ~ log(FW_length_mm) * population, data = d))</pre>
+summary(lm(log(HW_eyeMax_mm) ~ log(FW_length_mm) * population, data = d))
+# standardised major axis slopes and tests for a common slope / isometry
+library(smatr)
+summary(sma(HW_eyeMax_mm ~ FW_length_mm * population, data = d, log = "xy"))
+summary(sma(HW_eyeMax_mm ~ FW_length_mm, data = d, log = "xy", slope.test = 1))
+# wing shape from "Wing outline coordinates (.csv)": sliding semilandmarks with geomorph
+library(geomorph)
+o  &lt;- read.csv("wing-outlines.csv"); o &lt;- o[o$type == "forewing" &amp; o$excluded == 0 &amp; o$pattern_only == 0, ]
+xy &lt;- arrayspecs(as.matrix(o[, grep("^[xy][0-9]+$", names(o))]), p = 60, k = 2)
+curves &lt;- define.sliders(c(1:31), nsliders = 29)          # base→tip margin; add the return arc likewise
+gpa &lt;- gpagen(xy, curves = curves, ProcD = FALSE)
+summary(procD.lm(coords ~ log(Csize) + population, data = geomorph.data.frame(gpa, population = o$population)))</pre>
 <button type="button" class="btn small" id="copyR">Copy R code</button>`;
   $('#copyR').onclick = async () => { try { await navigator.clipboard.writeText($('#rcode').textContent); toast('R code copied.'); } catch (e) { toast('Copy blocked — select the text instead.'); } };
 }
@@ -993,24 +1253,26 @@ function csvIndividuals() {
   const head = ['specimen', 'file', 'population', 'sex', 'surface', 'notes', 'units', 'px_per_mm', 'calibration', 'wings_used'];
   for (const t of ['F', 'H']) for (const b of BASE) head.push(colName(t, b.k, mode));
   for (const t of ['F', 'H']) for (const k of FA_KEYS) head.push(colName(t, k, mode).replace(/^(FW|HW)_/, '$1_LminusR_'));
+  const cn = covNames(); head.push('wear', 'attack_marked_wings', ...cn);
   const rows = list.map(sp => {
     const v = indiv(sp, mode), s = sides(sp, mode);
     const used = sp.res.wings.filter(w => !w.meas.excluded).map(w => w.meas.label + (isDamaged(sp, w.meas) ? '(pattern only)' : '')).join(' ');
     const r = [specLabel(sp), sp.name, sp.pop, sp.sex, SURF[sp.surface || ''], sp.notes, mode, pxPerMm(sp) ? pxPerMm(sp) / (sp.scale || 1) : '', calSource(sp), used];
     for (const t of ['F', 'H']) for (const b of BASE) r.push(v[t + '.' + b.k]);
     for (const t of ['F', 'H']) for (const k of FA_KEYS) { const L = s[t].L && s[t].L[k], R = s[t].R && s[t].R[k]; r.push(fin(L) && fin(R) ? L - R : NaN); }
+    r.push(sp.wear || '', attackCount(sp), ...cn.map(c => (sp.cov && fin(sp.cov[c]) ? sp.cov[c] : '')));
     return r;
   });
   return toCsv(head, rows);
 }
 function csvWings() {
   const mode = unitMode();
-  const head = ['specimen', 'file', 'population', 'sex', 'surface', 'wing', 'side', 'type', 'excluded', 'pattern_only', 'units'].concat(BASE.map(b => colName('F', b.k, mode).replace(/^FW_/, '')));
+  const head = ['specimen', 'file', 'population', 'sex', 'surface', 'wing', 'side', 'type', 'excluded', 'pattern_only', 'attack_mark', 'units'].concat(BASE.map(b => colName('F', b.k, mode).replace(/^FW_/, '')));
   for (let i = 1; i <= 10; i++) head.push('profile_L_' + i); for (let i = 1; i <= 10; i++) head.push('profile_orange_' + i);
   const rows = [];
   for (const sp of state.specs) if (sp.res) for (const w of sp.res.wings) {
     const t = wingTraits(w, sp, mode), m = w.meas;
-    rows.push([specLabel(sp), sp.name, sp.pop, sp.sex, SURF[sp.surface || ''], m.label, m.side, m.type === 'F' ? 'forewing' : 'hindwing', m.excluded ? 1 : 0, isDamaged(sp, m) ? 1 : 0, mode].concat(BASE.map(b => t[b.k]), m.profile.L, m.profile.orange));
+    rows.push([specLabel(sp), sp.name, sp.pop, sp.sex, SURF[sp.surface || ''], m.label, m.side, m.type === 'F' ? 'forewing' : 'hindwing', m.excluded ? 1 : 0, isDamaged(sp, m) ? 1 : 0, sp.manual.attack && sp.manual.attack[m.order] ? 1 : 0, mode].concat(BASE.map(b => t[b.k]), m.profile.L, m.profile.orange));
   }
   return toCsv(head, rows);
 }
@@ -1022,6 +1284,8 @@ function csvElements() {
     const k = lenK(sp, mode), s = sp.scale || 1;
     for (const w of sp.res.wings) {
       for (const e of w.eyespots) rows.push([specLabel(sp), sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, 'eyespot', e.id, e.excluded ? 1 : 0, e.drawn ? 'drawn' : e.manual ? 1 : 0, e.areaPx * k * k, e.diamPx * k, e.pupilDiamPx * k, e.ringDiamPx * k, e.ringClosure, e.dist, e.cx / s, e.cy / s, e.discL, '', '', '', '']);
+      for (const d of w.dots || []) rows.push([specLabel(sp), sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, 'reduced_eyespot', d.id, d.excluded ? 1 : 0, 0, d.areaPx * k * k, d.diamPx * k, '', '', '', '', d.cx / s, d.cy / s, d.L, '', '', '', '']);
+      for (const c of w.checks || []) rows.push([specLabel(sp), sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, 'possible_eyespot_unconfirmed', '', 0, 0, c.areaPx * k * k, c.diamPx * k, '', '', '', '', c.cx / s, c.cy / s, c.L, '', '', '', '']);
       for (const p of w.patches) { const C = Math.hypot(p.a, p.b); let hh = Math.atan2(p.b, p.a) * 180 / Math.PI; if (hh < 0) hh += 360; rows.push([specLabel(sp), sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, p.hasEyespot ? 'patch_eyespot_surround' : 'patch', p.id, p.excluded ? 1 : 0, 0, p.areaPx * k * k, '', '', '', '', p.dist, p.cx / s, p.cy / s, p.L, p.a, p.b, C, hh]); }
     }
   }
@@ -1030,8 +1294,8 @@ function csvElements() {
 function projectJson() {
   return JSON.stringify({
     app: 'wing-pattern-lab', version: 1, saved: new Date().toString(), settings: state.settings,
-    specimens: state.specs.map(sp => ({ id: sp.id, name: sp.name, label: sp.label, pop: sp.pop, sex: sp.sex, surface: sp.surface || '', dpiOne: sp.dpiOne || '', notes: sp.notes, dpi: sp.dpi, dpiSrc: sp.dpiSrc, dpiRaw: sp.dpiRaw, ppmmManual: sp.ppmmManual, manual: sp.manual, scale: sp.scale, origW: sp.origW, origH: sp.origH, thumb: sp.thumb, key: sp.key,
-      res: sp.res ? { warnings: sp.res.warnings, bg: sp.res.bg, W: sp.res.W, H: sp.res.H, wings: sp.res.wings.map(w => ({ meas: w.meas, patches: w.patches, eyespots: w.eyespots })) } : null }))
+    specimens: state.specs.map(sp => ({ id: sp.id, name: sp.name, label: sp.label, pop: sp.pop, sex: sp.sex, surface: sp.surface || '', dpiOne: sp.dpiOne || '', wear: sp.wear || '', cov: sp.cov || {}, notes: sp.notes, dpi: sp.dpi, dpiSrc: sp.dpiSrc, dpiRaw: sp.dpiRaw, ppmmManual: sp.ppmmManual, manual: sp.manual, scale: sp.scale, origW: sp.origW, origH: sp.origH, thumb: sp.thumb, key: sp.key,
+      res: sp.res ? { warnings: sp.res.warnings, bg: sp.res.bg, W: sp.res.W, H: sp.res.H, wings: sp.res.wings.map(w => ({ meas: w.meas, patches: w.patches, eyespots: w.eyespots, dots: w.dots, checks: w.checks, outline: w.outline })) } : null }))
   });
 }
 function loadProject(text) {
@@ -1042,7 +1306,7 @@ function loadProject(text) {
   for (const s of j.specimens) {
     if (state.specs.some(x => x.id === s.id)) continue;
     const res = s.res ? { warnings: s.res.warnings || [], bg: s.res.bg || [0, 0, 0], W: s.res.W, H: s.res.H, wings: (s.res.wings || []).map(w => Object.assign({ aligned: null }, w)) } : null;
-    state.specs.push({ id: String(s.id), name: String(s.name || 'scan'), label: String(s.label || s.name || ''), pop: String(s.pop || ''), sex: s.sex === 'F' || s.sex === 'M' ? s.sex : '', surface: s.surface === 'D' || s.surface === 'V' ? s.surface : '', dpiOne: fin(+s.dpiOne) && +s.dpiOne > 0 ? +s.dpiOne : '', notes: String(s.notes || ''),
+    state.specs.push({ id: String(s.id), name: String(s.name || 'scan'), label: String(s.label || s.name || ''), pop: String(s.pop || ''), sex: s.sex === 'F' || s.sex === 'M' ? s.sex : '', surface: s.surface === 'D' || s.surface === 'V' ? s.surface : '', dpiOne: fin(+s.dpiOne) && +s.dpiOne > 0 ? +s.dpiOne : '', wear: +s.wear >= 1 && +s.wear <= 4 ? +s.wear : '', cov: s.cov && typeof s.cov === 'object' ? Object.fromEntries(Object.entries(s.cov).filter(([k, v]) => typeof v === 'number' && isFinite(v)).map(([k, v]) => [String(k), v])) : {}, notes: String(s.notes || ''),
       dpi: fin(s.dpi) ? s.dpi : null, dpiSrc: String(s.dpiSrc || ''), dpiRaw: fin(s.dpiRaw) ? s.dpiRaw : null, ppmmManual: fin(s.ppmmManual) ? s.ppmmManual : null,
       manual: s.manual && Array.isArray(s.manual.points) ? s.manual : { points: [], labels: {}, wingExcluded: {} }, scale: fin(s.scale) ? s.scale : 1, origW: s.origW, origH: s.origH,
       thumb: typeof s.thumb === 'string' && s.thumb.startsWith('data:image/') ? s.thumb : null, key: s.key, res, status: 'noimage', file: null });
@@ -1059,8 +1323,9 @@ function applyMeta(text) {
   const split = l => { const out = []; let cur0 = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === sep && !q) { out.push(cur0); cur0 = ''; } else cur0 += ch; } out.push(cur0); return out.map(s => s.trim()); };
   const head = split(lines[0]).map(h => h.toLowerCase());
   const ci = names => head.findIndex(h => names.includes(h));
-  const iF = ci(['file', 'filename', 'file_name', 'image', 'name']), iP = ci(['population', 'pop', 'site', 'group']), iS = ci(['sex']), iI = ci(['id', 'specimen', 'specimen_id']), iU = ci(['surface', 'side', 'view']), iD = ci(['dpi', 'resolution']);
+  const iF = ci(['file', 'filename', 'file_name', 'image', 'name']), iP = ci(['population', 'pop', 'site', 'group']), iS = ci(['sex']), iI = ci(['id', 'specimen', 'specimen_id']), iU = ci(['surface', 'side', 'view']), iD = ci(['dpi', 'resolution']), iW = ci(['wear']);
   if (iF < 0) return 'No “file” column found.';
+  const used = [iF, iP, iS, iI, iU, iD, iW].filter(j => j >= 0), covNames = new Set(); let requeue = false;
   const norm = s => s.toLowerCase().replace(/\.[a-z0-9]+$/, '');
   let n = 0;
   for (const l of lines.slice(1)) {
@@ -1069,12 +1334,23 @@ function applyMeta(text) {
     if (iP >= 0) sp.pop = c[iP] || '';
     if (iS >= 0) { const v = (c[iS] || '').toUpperCase(); sp.sex = v.startsWith('F') || v === '♀' ? 'F' : v.startsWith('M') || v === '♂' ? 'M' : ''; }
     if (iI >= 0 && c[iI]) sp.label = c[iI];
-    if (iU >= 0) { const v = (c[iU] || '').toLowerCase(); sp.surface = /^(d|dors|up)/.test(v) ? 'D' : /^(v|vent|un)/.test(v) ? 'V' : ''; }
+    if (iU >= 0) { const v = (c[iU] || '').toLowerCase(), nv = /^(d|dors|up)/.test(v) ? 'D' : /^(v|vent|un)/.test(v) ? 'V' : '';
+      if (nv !== (sp.surface || '') && sp.file && sp.res) { sp.status = 'queued'; requeue = true; } sp.surface = nv; }
     if (iD >= 0 && +c[iD] > 0) sp.dpiOne = +c[iD];
+    if (iW >= 0 && +c[iW] >= 1 && +c[iW] <= 4) sp.wear = +c[iW];
+    sp.cov = sp.cov || {};
+    head.forEach((hd, j) => {
+      if (used.includes(j) || !hd) return;
+      const raw = (c[j] || '').trim(); let v = raw === '' ? NaN : +raw;
+      const dm = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/); // dates → day of year
+      if (dm) { const d0 = Date.UTC(+dm[1], 0, 1), d1 = Date.UTC(+dm[1], +dm[2] - 1, +dm[3]); v = Math.round((d1 - d0) / 864e5) + 1; }
+      if (isFinite(v)) { sp.cov[hd] = v; covNames.add(hd); }
+    });
     n++;
   }
+  if (requeue) runQueue();
   renderAll();
-  return `Updated ${n} of ${lines.length - 1} rows.`;
+  return `Updated ${n} of ${lines.length - 1} rows.` + (covNames.size ? ` Covariates: ${Array.from(covNames).join(', ')} (available as x in the regression panel).` : '');
 }
 async function exportPng() {
   const h = state.heavy, sp = cur(); if (!h || !sp || h.id !== sp.id) { toast('Select an analysed specimen first.'); return; }
@@ -1108,7 +1384,7 @@ function showView(v) {
 }
 async function selectSpec(id) {
   if (state.cur === id && state.heavy && state.heavy.id === id) return;
-  state.cur = id; state.selWing = 0; V.zoom = 1; V.cx = 0.5; V.cy = 0.5; V.hover = null; endMeasure(); endDraw();
+  state.cur = id; state.selWing = 0; V.zoom = 1; V.cx = 0.5; V.cy = 0.5; V.hover = null; endMeasure(); endDraw(); endAnchor();
   const sp = cur(); renderAll();
   if (sp && sp.file && sp.status !== 'queued' && sp.status !== 'running' && (!state.heavy || state.heavy.id !== id)) {
     $('#viewer').classList.add('loading');
@@ -1131,7 +1407,8 @@ function bind() {
   $('#mId').oninput = e => { const sp = cur(); if (sp) { sp.label = e.target.value; renderList(); } };
   $('#mPop').oninput = e => { const sp = cur(); if (sp) { sp.pop = e.target.value; renderList(); } };
   $('#mSex').onchange = e => { const sp = cur(); if (sp) { sp.sex = e.target.value; renderList(); } };
-  $('#mSurf').onchange = e => { const sp = cur(); if (sp) { sp.surface = e.target.value; renderList(); } };
+  $('#mSurf').onchange = e => { const sp = cur(); if (sp) { sp.surface = e.target.value; renderList(); rerunCurrent(2); toast(sp.surface === 'V' ? 'Underside: wings relabelled — the butterfly’s left wings are on the right of the image.' : 'Surface saved.'); } };
+  $('#mWear').onchange = e => { const sp = cur(); if (sp) { sp.wear = +e.target.value || ''; renderList(); } };
   $('#dpiOne').onchange = e => { const sp = cur(); if (sp) { sp.dpiOne = +e.target.value > 0 ? +e.target.value : ''; renderAll(); } };
   $('#cSurf').onchange = e => { state.cmp.surface = e.target.value; renderView(); };
   $('#mNotes').oninput = e => { const sp = cur(); if (sp) sp.notes = e.target.value; };
@@ -1148,11 +1425,14 @@ function bind() {
   $('#dpiIn').onchange = e => { state.settings.dpi = e.target.value; renderAll(); };
   // wing cards
   $('#wingCards').addEventListener('click', e => {
+    const ua = e.target.closest('[data-unanchor]');
+    if (ua) { const sp = cur(); if (sp && sp.manual.anchors) { delete sp.manual.anchors[ua.dataset.unanchor]; rerunCurrent(2); } return; }
     if (e.target.closest('select,input,label')) return;
     const a = e.target.closest('.wing'); if (!a) return; state.selWing = +a.dataset.wi; renderSpecimen();
   });
   $('#wingCards').addEventListener('change', e => {
     const sp = cur(); if (!sp) return;
+    if (e.target.dataset.attack != null) { sp.manual.attack = sp.manual.attack || {}; sp.manual.attack[e.target.dataset.attack] = e.target.checked; renderList(); return; }
     if (e.target.dataset.use != null) {
       const o = e.target.dataset.use, v = e.target.value;
       sp.manual.wingDamaged = sp.manual.wingDamaged || {};
@@ -1164,15 +1444,15 @@ function bind() {
   $('#elTable').addEventListener('change', e => {
     const tg = e.target.dataset.toggle; if (!tg || !state.heavy) return;
     const [kind, id] = tg.split(':'), w = state.heavy.an.wings[state.selWing]; if (!w) return;
-    const el = kind === 'eye' ? w.eyespots[+id - 1] : w.patches[+id - 1]; if (!el) return;
-    const X = kind === 'eye' ? el.cx : el.ix, Y = kind === 'eye' ? el.cy : el.iy;
+    const el = kind === 'eye' ? w.eyespots[+id - 1] : kind === 'dot' ? w.dots[+id - 1] : w.patches[+id - 1]; if (!el) return;
+    const X = kind === 'patch' ? el.ix : el.cx, Y = kind === 'patch' ? el.iy : el.cy;
     toggleElement(w, el, kind, X + 0.5, Y + 0.5);
   });
   $('#elTable').addEventListener('pointerover', e => {
     const tr = e.target.closest('tr[data-el]'); if (!tr || !state.heavy) return;
     const w = state.heavy.an.wings[state.selWing]; if (!w) return;
-    const el = tr.dataset.el === 'eye' ? w.eyespots[+tr.dataset.id - 1] : w.patches[+tr.dataset.id - 1];
-    V.hover = el ? { el, kind: tr.dataset.el === 'eye' ? 'eye' : 'patch' } : null; drawViewer();
+    const kd = tr.dataset.el, el = kd === 'eye' ? w.eyespots[+tr.dataset.id - 1] : kd === 'dot' ? w.dots[+tr.dataset.id - 1] : w.patches[+tr.dataset.id - 1];
+    V.hover = el ? { el, kind: kd === 'patch' ? 'patch' : 'eye' } : null; drawViewer();
   });
   $('#sliders').addEventListener('input', e => { if (e.target.dataset.k) onSlider(e.target); });
   $('#applyAll').onclick = () => {
@@ -1185,9 +1465,13 @@ function bind() {
   // populations
   $('#cTrait').onchange = e => { state.cmp.trait = e.target.value; renderPopulations(); };
   $('#cBy').onchange = e => { state.cmp.by = e.target.value; renderPopulations(); };
-  $('#sX').onchange = e => { state.cmp.x = e.target.value; renderPopulations(); };
-  $('#sY').onchange = e => { state.cmp.y = e.target.value; renderPopulations(); };
+  $('#aX').onchange = e => { state.cmp.x = e.target.value; if (state.cmp.y === state.cmp.x) state.cmp.y = 'H.eyeMax'; renderPopulations(); };
+  $('#aY').onchange = e => { state.cmp.y = e.target.value; renderPopulations(); };
+  $('#aScale').onchange = e => { state.cmp.scale = e.target.value; renderPopulations(); };
+  $('#cSize').onchange = e => { state.cmp.sizeCorr = e.target.checked; renderPopulations(); };
   $('#traitTable').addEventListener('click', e => { const tr = e.target.closest('tr[data-trait]'); if (tr) { state.cmp.trait = tr.dataset.trait; renderPopulations(); $('#popMain').scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
+  $$('#shWing button').forEach(b => b.onclick = () => { state.shape.wing = b.dataset.w; renderPopulations(); });
+  $('#shExag').oninput = e => { state.shape.exag = +e.target.value; $('#shExagOut').textContent = '×' + e.target.value; renderPopulations(); };
   $('#aTrait').onchange = e => { state.asym.trait = e.target.value; renderAsymmetry(); };
   $$('#mWing button').forEach(b => b.onclick = () => { state.maps.wing = b.dataset.w; renderMaps(); });
   $('#mMode').onchange = e => { state.maps.mode = e.target.value; renderMaps(); };
@@ -1205,6 +1489,7 @@ function bind() {
     if (a === 'csv-ind') saveFile(`wing-individuals-${stamp}.csv`, csvIndividuals());
     if (a === 'csv-wing') saveFile(`wing-wings-${stamp}.csv`, csvWings());
     if (a === 'csv-el') saveFile(`wing-elements-${stamp}.csv`, csvElements());
+    if (a === 'csv-shape') saveFile(`wing-outlines-${stamp}.csv`, csvShape());
     if (a === 'png') exportPng();
     if (a === 'copy-ind') { try { await navigator.clipboard.writeText(csvIndividuals()); toast('Individuals table copied — paste it into a spreadsheet.'); } catch (e) { toast('Copy was blocked by the browser.'); } }
   });

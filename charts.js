@@ -114,8 +114,11 @@
       const pw = W - ml - mr, ph = H - mt - mb;
       const X = v => ml + (v - x0) / (x1 - x0) * pw, Y = v => mt + ph - (v - y0) / (y1 - y0) * ph;
       let s = `<svg width="${W}" height="${H}" role="img" aria-label="${esc(spec.aria || 'Scatter plot')}">`;
-      for (const t of yt) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(t)}" y2="${Y(t)}" class="grid"/><text x="${ml - 8}" y="${Y(t) + 4}" class="tick" text-anchor="end">${fmtTick(t, y1 - y0)}</text>`;
-      for (const t of xt) s += `<text x="${X(t)}" y="${mt + ph + 18}" class="tick" text-anchor="middle">${fmtTick(t, x1 - x0)}</text>`;
+      const fy = spec.tickY || (t => fmtTick(t, y1 - y0)), fxx = spec.tickX || (t => fmtTick(t, x1 - x0));
+      for (const t of yt) s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(t)}" y2="${Y(t)}" class="grid"/><text x="${ml - 8}" y="${Y(t) + 4}" class="tick" text-anchor="end">${fy(t)}</text>`;
+      for (const t of xt) s += `<text x="${X(t)}" y="${mt + ph + 18}" class="tick" text-anchor="middle">${fxx(t)}</text>`;
+      s += `<clipPath id="pc"><rect x="${ml}" y="${mt}" width="${pw}" height="${ph}"/></clipPath>`;
+      for (const l of spec.lines || []) s += `<line clip-path="url(#pc)" x1="${X(l.x0)}" y1="${Y(l.y0)}" x2="${X(l.x1)}" y2="${Y(l.y1)}" stroke="${l.color}" stroke-width="${l.width || 2}" stroke-linecap="round"${l.opacity ? ` opacity="${l.opacity}"` : ''}/>`;
       s += `<line x1="${ml}" x2="${W - mr}" y1="${mt + ph}" y2="${mt + ph}" class="axis"/>`;
       if (spec.zeroCross) {
         if (x0 < 0 && x1 > 0) s += `<line x1="${X(0)}" x2="${X(0)}" y1="${mt}" y2="${mt + ph}" class="axis"/>`;
@@ -127,7 +130,8 @@
       const gmap = {}; (spec.groups || []).forEach(g => { gmap[g.name] = g; });
       for (const p of pts) {
         const g = gmap[p.g] || { color: 'var(--ink-2)', shape: 'circle' };
-        const tipTxt = `<b>${esc(p.label)}</b><br>${esc(p.g)}<br>${esc(spec.xName || 'x')}: ${esc(p.x.toFixed(2))} · ${esc(spec.yName || 'y')}: ${esc(p.y.toFixed(2))}`;
+        const tx = spec.valX ? spec.valX(p.x) : p.x.toFixed(2), ty = spec.valY ? spec.valY(p.y) : p.y.toFixed(2);
+        const tipTxt = `<b>${esc(p.label)}</b><br>${esc(p.g)}<br>${esc(spec.xName || 'x')}: ${esc(tx)} · ${esc(spec.yName || 'y')}: ${esc(ty)}`;
         s += `<g data-tip="${esc(tipTxt)}" data-id="${esc(p.id)}" class="mark">${shape(g.shape, X(p.x), Y(p.y), 4.5, g.color, '')}<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="10" fill="transparent"/></g>`;
       }
       s += '</svg>';

@@ -50,10 +50,15 @@
     eyeMaxSpread: 0.11,     // max spread of edge radii (median absolute deviation / median)
     eyeMinCirc: 0.15,       // min circularity of the dark seed (weak filter)
     eyeMinFrac: 0.0003,     // min disc area as fraction of wing area
+    eyeMinDiam: 0.035,      // eyespots smaller than this × wing length are never counted (see reduced eyespots)
+    dotMinDiam: 0.025,      // reduced eyespot (dark dot inside an orange patch): diameter range as × wing length
+    dotMaxDiam: 0.055,      // reduced eyespots up to this; larger enclosed dark spots that failed the eyespot test are flagged 'possible eyespot'
+    dotContrast: 15,        // reduced eyespot: at least this much darker (L*) than its orange patch
     pupilDelta: 14,         // pupil = central disc pixels lighter than the disc by this many L*
     darkL: 30,              // L* below which wing pixels count as melanised (dark)
     profileBins: 10,
-    alignSize: 128
+    alignSize: 128,
+    outlinePts: 30          // semilandmarks per outline arc (base→apex and apex→base)
   };
 
   // ---------------------------------------------------------- morphology
@@ -330,7 +335,7 @@
   }
 
   // assign LF / RF / LH / RH from layout; overrides: {order: label}
-  function labelWings(ctx, overrides) {
+  function labelWings(ctx, overrides, underside) {
     const ws = ctx.wings; if (!ws.length) return;
     const cx = ws.reduce((s, w) => s + w.cx, 0) / ws.length;
     const cy = ws.reduce((s, w) => s + w.cy, 0) / ws.length;
@@ -346,7 +351,9 @@
       const w = byY[i];
       w.row = twoRows ? (i < split ? 0 : 1) : 0;
       w.type = twoRows ? (w.row === 0 ? 'F' : 'H') : (w.elong > 1.75 ? 'F' : 'H');
-      w.side = ws.length === 1 ? 'L' : (w.cx < cx ? 'L' : 'R');
+      w.imgSide = ws.length === 1 ? 'L' : (w.cx < cx ? 'L' : 'R');
+      // an underside scan shows the butterfly turned over: its left wings appear on the image's right
+      w.side = underside ? (w.imgSide === 'L' ? 'R' : 'L') : w.imgSide;
     }
     ws.sort((a, b) => a.row - b.row || a.cx - b.cx);
     ws.forEach((w, i) => { w.order = i; });
@@ -390,8 +397,14 @@
       const dd = (x - lcx) * (x - lcx) + (y - lcy) * (y - lcy);
       if (dd < bd) { bd = dd; bx = x; by = y; }
     }
+    const snap = (px, py) => { let best = Infinity, sx = px, sy = py;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (!m[y * w + x]) continue; const dd = (x - px) ** 2 + (y - py) ** 2; if (dd < best) { best = dd; sx = x; sy = y; } }
+      return [sx, sy]; };
+    const anc = wg.anchor || {};
+    if (anc.base) [bx, by] = snap(anc.base[0] - x0, anc.base[1] - y0);
     let ax = bx, ay = by, ad = -1;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (anc.apex) { [ax, ay] = snap(anc.apex[0] - x0, anc.apex[1] - y0); ad = (ax - bx) ** 2 + (ay - by) ** 2; }
+    else for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       if (!m[y * w + x]) continue;
       const dd = (x - bx) * (x - bx) + (y - by) * (y - by);
       if (dd > ad) { ad = dd; ax = x; ay = y; }
@@ -566,7 +579,7 @@
     const rOpen = Math.max(1, Math.round(len * 0.003));
     const score = c => c.ringClosure - 2 * c.mad - 0.03 * c.runs;
     const okRing = c => c.nAcc && c.ringClosure >= opt.eyeMinRays && c.mad <= opt.eyeMaxSpread && c.runs <= 3 && c.longRuns <= 2 &&
-      !(c.longRuns === 2 && (c.mad > 0.08 || c.ringClosure < 0.75 || c.gapSep >= 120)) && !(2 * c.rmed < 0.035 * len && c.ringClosure < 0.75);
+      !(c.longRuns === 2 && (c.mad > 0.08 || c.ringClosure < 0.75 || c.gapSep >= 120)) && 2 * c.rmed >= opt.eyeMinDiam * len && !(2 * c.rmed < 0.05 * len && c.ringClosure < 0.75);
     // two gaps facing each other = dark ground squeezed between two patches, not a ring
     // seeds at three darkness levels: stricter levels separate a disc from dark ground it touches
     for (const thr of [opt.eyeDarkL, opt.eyeDarkL - 3, opt.eyeDarkL - 6]) {
@@ -701,6 +714,41 @@
       cls[i] = 1;
     }
     eyespots.forEach(e => { if (e.patchId) patches[e.patchId - 1].hasEyespot = true; });
+    // ---- reduced eyespots: small, round, clearly dark spots lying entirely inside one orange patch.
+    // Conservative on purpose: they are reported separately and never counted as eyespots.
+    const dots = [], checks = [], dotLab = new Int16Array(n);
+    {
+      const kept = new Uint8Array(n); for (let i = 0; i < n; i++) kept[i] = cls[i] === 2 ? 1 : 0;
+      // close small gaps (a vein crossing the patch) before looking for enclosed spots
+      const closed = closeM(kept, w, h, Math.max(1, Math.round(0.006 * len)));
+      const filled = fillHoles(closed, w, h), hole = new Uint8Array(n);
+      for (let i = 0; i < n; i++) hole[i] = filled[i] && !kept[i] && m[i] && !eyeTmp[i] ? 1 : 0;
+      const hl = label(hole, w, h, false), hs = compStats(hl.lab, hl.count, w, h);
+      const acc = []; for (let k = 0; k <= hl.count; k++) acc.push({ L: 0, e: 0, pk: {}, eye: false, xx: 0, yy: 0, xy: 0 });
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, k = hl.lab[i]; if (!k) continue;
+        const a = acc[k]; a.L += Lw[i];
+        const dx = x - hs[k].cx, dy = y - hs[k].cy; a.xx += dx * dx; a.yy += dy * dy; a.xy += dx * dy;
+        for (const j of [i - 1, i + 1, i - w, i + w]) { if (hl.lab[j] !== k) { a.e++; if (patchLab[j]) a.pk[patchLab[j]] = 1; if (eyeTmp[j]) a.eye = true; } }
+      }
+      const dmin = opt.dotMinDiam * len, dmax = 0.12 * len, dsplit = opt.dotMaxDiam * len;
+      for (let k = 1; k <= hl.count; k++) {
+        const st = hs[k], a = acc[k], d = 2 * Math.sqrt(st.area / Math.PI);
+        if (d < dmin || d > dmax || a.eye) continue;
+        const pks = Object.keys(a.pk); if (pks.length !== 1) continue;            // inside exactly one patch
+        const P = a.e * Math.PI / 4, circ = Math.min(1, 4 * Math.PI * st.area / (P * P));
+        const tr = (a.xx + a.yy) / st.area, det = (a.xx * a.yy - a.xy * a.xy) / (st.area * st.area);
+        const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det)), ratio = Math.sqrt(Math.max(1e-9, tr / 2 - disc) / (tr / 2 + disc));
+        const pt = patches[+pks[0] - 1], Ld = a.L / st.area;
+        if (circ < 0.6 || ratio < 0.55 || pt.L - Ld < opt.dotContrast) continue;  // round and clearly darker than the patch
+        const rec = { k, cx: st.cx + x0, cy: st.cy + y0, areaPx: st.area, diamPx: d, L: Ld, contrast: pt.L - Ld, patchId: pt.id, excluded: false };
+        if (d < dsplit) dots.push(rec); else checks.push(rec);
+      }
+      dots.sort((p, q) => p.cy - q.cy); dots.forEach((dd, j) => { dd.id = j + 1; });
+      const dmap = {}; dots.forEach(dd => { dmap[dd.k] = dd.id; delete dd.k; });
+      checks.forEach(c => { delete c.k; });
+      for (let i = 0; i < n; i++) { const k = hl.lab[i]; if (k && dmap[k]) { cls[i] = 7; dotLab[i] = dmap[k]; } }
+    }
     // eyespot ids: order anterior→posterior (top→bottom in the scan)
     const ord = eyespots.map((e, i) => i).sort((p, q) => eyespots[p].cy - eyespots[q].cy);
     const remap = new Int16Array(eyespots.length + 1);
@@ -717,6 +765,7 @@
         if (lx < 0 || ly < 0 || lx >= w || ly >= h) continue;
         const i = ly * w + lx;
         if (eyeLab[i]) eyespots[eyeLab[i] - 1].excluded = true;
+        else if (dotLab[i]) dots[dotLab[i] - 1].excluded = true;
         else if (patchLab[i]) patches[patchLab[i] - 1].excluded = true;
       }
     }
@@ -764,10 +813,10 @@
     }
     const keptP = patches.filter(p => !p.excluded), keptE = eyespots.filter(e => !e.excluded);
     const meas = {
-      label: wg.label, type: wg.type, side: wg.side, order: wg.order,
+      label: wg.label, type: wg.type, side: wg.side, imgSide: wg.imgSide || wg.side, order: wg.order,
       areaPx: area, perimPx: perim, hullAreaPx: hullArea, solidity: hullArea ? Math.min(1, area / hullArea) : NaN,
       lengthPx: len, widthPx: pmax - pmin, aspect: len / Math.max(1, pmax - pmin), circularity: Math.min(1, 4 * Math.PI * area / (perim * perim)),
-      base: [bx + x0, by + y0], apex: [ax + x0, ay + y0], centroid: [wg.cx, wg.cy],
+      base: [bx + x0, by + y0], apex: [ax + x0, ay + y0], centroid: [wg.cx, wg.cy], anchored: !!(anc.base || anc.apex),
       nPatches: keptP.length, orangeAreaPx: keptP.reduce((s, p) => s + p.areaPx, 0),
       nEyespots: keptE.length,
       eyeMaxDiamPx: keptE.length ? Math.max(...keptE.map(e => e.diamPx)) : 0,
@@ -781,9 +830,10 @@
     meas.orangeCover = meas.orangeAreaPx / area;
     const largest = keptE.slice().sort((p, q) => q.areaPx - p.areaPx)[0];
     meas.eyeLargest = largest ? { diamPx: largest.diamPx, ringDiamPx: largest.ringDiamPx, pupilDiamPx: largest.pupilDiamPx } : null;
+    meas.nDots = dots.filter(d => !d.excluded).length;
     return {
-      meas, patches, eyespots, diag,
-      local: { x0, y0, w, h, cls, patchLab, eyeLab, base: [bx, by], apex: [ax, ay] }
+      meas, patches, eyespots, dots, checks, diag,
+      local: { x0, y0, w, h, cls, patchLab, eyeLab, dotLab, base: [bx, by], apex: [ax, ay] }
     };
   }
 
@@ -792,7 +842,7 @@
   // sqrt(area) → fixed size; right-hand wings are mirrored onto left-hand ones.
   function alignWing(ctx, res, S) {
     const me = res.meas, loc = res.local;
-    const mirror = me.side === 'R';
+    const mirror = (me.imgSide || me.side) === 'R'; // mirror by position in the image, so every wing lies the same way
     const cx = me.centroid[0], cy = me.centroid[1];
     let vx = me.base[0] - cx, vy = me.base[1] - cy;
     if (mirror) vx = -vx;
@@ -822,6 +872,57 @@
       if (n) { rgb[3 * o] = r / n; rgb[3 * o + 1] = g / n; rgb[3 * o + 2] = b / n; Lm[o] = sl / n; }
     }
     return { S, rgb, pres, org, eye, L: Lm };
+  }
+
+  // ------------------------------------------------- outline semilandmarks
+  // Trace the wing outline, smooth it, and place `n` equally spaced points on each of the two arcs
+  // between the anchors (base → apex, apex → base). Right-hand wings in the image are mirrored so every
+  // outline has the same orientation. Returns global coordinates (for display) and mirrored ones (for shape).
+  function wingOutline(res, n) {
+    const l = res.local, me = res.meas, w = l.w, h = l.h;
+    let mk = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) mk[i] = l.cls[i] ? 1 : 0;
+    const r = Math.max(1, Math.round(me.lengthPx * 0.004));
+    mk = closeM(openM(mk, w, h, r), w, h, r); // shave fringe hairs, close nicks
+    const { lab, count } = label(mk, w, h, false); if (!count) return null;
+    const st = compStats(lab, count, w, h); let big = 1; for (let k = 2; k <= count; k++) if (st[k].area > st[big].area) big = k;
+    // Moore-neighbour tracing from the top-left pixel of the largest component
+    let start = -1; for (let i = 0; i < w * h; i++) if (lab[i] === big) { start = i; break; }
+    const D = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+    const inside = (x, y) => x >= 0 && y >= 0 && x < w && y < h && lab[y * w + x] === big;
+    const pts = []; let x = start % w, y = Math.floor(start / w), dir = 6;
+    const sx = x, sy = y;
+    for (let guard = 0; guard < 4 * w * h; guard++) {
+      pts.push(x, y);
+      let found = false;
+      for (let k = 0; k < 8; k++) {
+        const d = (dir + 6 + k) % 8, nx = x + D[d][0], ny = y + D[d][1];
+        if (inside(nx, ny)) { x = nx; y = ny; dir = d; found = true; break; }
+      }
+      if (!found || (x === sx && y === sy && pts.length > 4)) break;
+    }
+    const N = pts.length / 2; if (N < 20) return null;
+    // smooth with a circular moving average
+    const win = Math.max(2, Math.round(N * 0.004)), cx = new Float64Array(N), cy = new Float64Array(N);
+    for (let i = 0; i < N; i++) { let a = 0, b = 0; for (let k = -win; k <= win; k++) { const j = (i + k + N) % N; a += pts[2 * j]; b += pts[2 * j + 1]; } cx[i] = a / (2 * win + 1); cy[i] = b / (2 * win + 1); }
+    const near = (px, py) => { let bi = 0, bd = Infinity; for (let i = 0; i < N; i++) { const d = (cx[i] - px) ** 2 + (cy[i] - py) ** 2; if (d < bd) { bd = d; bi = i; } } return bi; };
+    const ib = near(me.base[0] - l.x0, me.base[1] - l.y0), ia = near(me.apex[0] - l.x0, me.apex[1] - l.y0);
+    // orientation: in the mirrored (left-wing) frame the outline must run anticlockwise (screen coords)
+    const mir = (me.imgSide || me.side) === 'R' ? -1 : 1;
+    let area2 = 0; for (let i = 0; i < N; i++) { const j = (i + 1) % N; area2 += mir * cx[i] * cy[j] - mir * cx[j] * cy[i]; }
+    const step = area2 > 0 ? 1 : -1;
+    const arc = (from, to) => { const ix = [from]; for (let i = from; i !== to;) { i = (i + step + N) % N; ix.push(i); } return ix; };
+    const resample = idx => {
+      const cum = [0]; for (let k = 1; k < idx.length; k++) cum.push(cum[k - 1] + Math.hypot(cx[idx[k]] - cx[idx[k - 1]], cy[idx[k]] - cy[idx[k - 1]]));
+      const L = cum[cum.length - 1], out = []; let k = 0;
+      for (let q = 0; q < n; q++) { const t = L * q / n; while (k < cum.length - 2 && cum[k + 1] < t) k++;
+        const f = cum[k + 1] > cum[k] ? (t - cum[k]) / (cum[k + 1] - cum[k]) : 0, a = idx[k], b = idx[k + 1];
+        out.push(cx[a] + (cx[b] - cx[a]) * f, cy[a] + (cy[b] - cy[a]) * f); }
+      return out;
+    };
+    const loc = resample(arc(ib, ia)).concat(resample(arc(ia, ib)));
+    const glob = new Float32Array(loc.length), norm = new Float32Array(loc.length);
+    for (let i = 0; i < loc.length; i += 2) { glob[i] = loc[i] + l.x0; glob[i + 1] = loc[i + 1] + l.y0; norm[i] = mir * glob[i]; norm[i + 1] = glob[i + 1]; }
+    return { n, glob, norm };
   }
 
   // ------------------------------------------------- registration refinement
@@ -905,11 +1006,13 @@
     opt = Object.assign({}, DEFAULTS, opt || {});
     manual = manual || {};
     const t0 = Date.now();
-    labelWings(ctx, manual.labels || {});
+    labelWings(ctx, manual.labels || {}, !!manual.underside);
     const results = [];
     for (const wg of ctx.wings) {
       if (wg.ignored) continue;
+      wg.anchor = (manual.anchors && manual.anchors[wg.order]) || null;
       const r = analyzeWing(ctx, wg, opt, manual.points || []);
+      r.outline = wingOutline(r, opt.outlinePts);
       r.meas.excluded = !!(manual.wingExcluded && manual.wingExcluded[wg.order]);
       r.aligned = alignWing(ctx, r, opt.alignSize);
       results.push(r);
@@ -927,7 +1030,7 @@
 
   // ------------------------------------------------------------ rendering
   const CLASS_COLORS = {
-    0: [246, 246, 244], 1: [62, 58, 66], 2: [240, 140, 40], 3: [36, 99, 235], 4: [255, 255, 255], 5: [250, 205, 160], 6: [170, 170, 170]
+    0: [246, 246, 244], 1: [62, 58, 66], 2: [240, 140, 40], 3: [36, 99, 235], 4: [255, 255, 255], 5: [250, 205, 160], 6: [170, 170, 170], 7: [190, 40, 160]
   };
   function renderPhoto(ctx) {
     const { W, H, rgb } = ctx, out = new Uint8ClampedArray(W * H * 4);
@@ -948,9 +1051,10 @@
     for (const r of an.wings) {
       const exP = new Uint8Array(r.patches.length + 1); r.patches.forEach(p => { if (p.excluded) exP[p.id] = 1; });
       const exE = new Uint8Array(r.eyespots.length + 1); r.eyespots.forEach(e => { if (e.excluded) exE[e.id] = 1; });
+      const exD = new Uint8Array((r.dots || []).length + 1); (r.dots || []).forEach(d => { if (d.excluded) exD[d.id] = 1; });
       eachLocal(r, (i, X, Y, l) => {
         let c = l.cls[i];
-        if ((c === 2 && exP[l.patchLab[i]]) || ((c === 3 || c === 4) && exE[l.eyeLab[i]])) c = 6;
+        if ((c === 2 && exP[l.patchLab[i]]) || ((c === 3 || c === 4) && exE[l.eyeLab[i]]) || (c === 7 && exD[l.dotLab[i]])) c = 6;
         const col = CLASS_COLORS[c], gi = Y * W + X;
         out[4 * gi] = col[0]; out[4 * gi + 1] = col[1]; out[4 * gi + 2] = col[2];
       });
@@ -985,7 +1089,10 @@
       const exE = new Uint8Array(r.eyespots.length + 1); r.eyespots.forEach(e => { if (e.excluded) exE[e.id] = 1; });
       for (let y = 1; y < l.h - 1; y++) for (let x = 1; x < l.w - 1; x++) {
         const i = y * l.w + x, X = l.x0 + x, Y = l.y0 + y;
-        const p = l.patchLab[i], e = l.eyeLab[i], c = l.cls[i];
+        const p = l.patchLab[i], e = l.eyeLab[i], c = l.cls[i], dd = l.dotLab ? l.dotLab[i] : 0;
+        if (dd && (l.dotLab[i - 1] !== dd || l.dotLab[i + 1] !== dd || l.dotLab[i - l.w] !== dd || l.dotLab[i + l.w] !== dd)) {
+          const col = r.dots[dd - 1].excluded ? [150, 150, 150] : [255, 80, 220]; put(X, Y, col); put(X + 1, Y, col); continue;
+        }
         if (c && (!l.cls[i - 1] || !l.cls[i + 1] || !l.cls[i - l.w] || !l.cls[i + l.w])) { put(X, Y, [255, 255, 255]); continue; }
         if (e && (l.eyeLab[i - 1] !== e || l.eyeLab[i + 1] !== e || l.eyeLab[i - l.w] !== e || l.eyeLab[i + l.w] !== e)) {
           const col = exE[e] ? [150, 150, 150] : [0, 229, 255]; put(X, Y, col); put(X + 1, Y, col); continue;

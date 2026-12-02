@@ -118,6 +118,112 @@
     const scores = Z.map(z => e.vectors.slice(0, 3).map(v => v.reduce((s, x, i) => s + x * z[i], 0)));
     return { scores, loadings: e.vectors, explained: e.values.map(v => Math.max(0, v) / tot), mu, sg };
   }
-  const api = { finite, mean, variance, sd, quantile, welch, hedgesG, anovaF, permutation, bh, pca, betai, tP, fP, lgamma };
+
+  // ---- linear models for allometry
+  function ols(X, y) { // X: rows of predictors (include intercept column); returns coefficients, SE, SSE, df
+    const n = X.length, p = X[0].length;
+    const A = []; for (let i = 0; i < p; i++) { A.push(new Array(p).fill(0)); }
+    const b = new Array(p).fill(0);
+    for (let r = 0; r < n; r++) for (let i = 0; i < p; i++) { b[i] += X[r][i] * y[r]; for (let j = 0; j < p; j++) A[i][j] += X[r][i] * X[r][j]; }
+    // invert A (Gauss–Jordan)
+    const M = A.map((row, i) => row.concat(row.map((_, j) => (i === j ? 1 : 0))));
+    for (let c = 0; c < p; c++) {
+      let piv = c; for (let r = c + 1; r < p; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+      if (Math.abs(M[piv][c]) < 1e-12) return null;
+      [M[c], M[piv]] = [M[piv], M[c]];
+      const d = M[c][c]; for (let k = 0; k < 2 * p; k++) M[c][k] /= d;
+      for (let r = 0; r < p; r++) if (r !== c) { const f = M[r][c]; for (let k = 0; k < 2 * p; k++) M[r][k] -= f * M[c][k]; }
+    }
+    const inv = M.map(row => row.slice(p));
+    const coef = inv.map(row => row.reduce((s, v, j) => s + v * b[j], 0));
+    let sse = 0; for (let r = 0; r < n; r++) { const f = X[r].reduce((s, v, j) => s + v * coef[j], 0); sse += (y[r] - f) ** 2; }
+    const df = n - p, s2 = df > 0 ? sse / df : NaN;
+    return { coef, se: inv.map((row, i) => Math.sqrt(row[i] * s2)), sse, df, inv, s2 };
+  }
+  function tInv(p2, df) { // two-sided critical value: P(|T| > t) = p2
+    let lo = 0, hi = 1000;
+    for (let i = 0; i < 100; i++) { const mid = (lo + hi) / 2; if (tP(mid, df) > p2) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
+  }
+  // simple regression y ~ x with OLS slope, its SE/CI, r², and the standardised major axis (SMA) slope
+  function regress(x, y) {
+    const n = x.length; if (n < 3) return null;
+    const mx = mean(x), my = mean(y);
+    let sxx = 0, syy = 0, sxy = 0;
+    for (let i = 0; i < n; i++) { sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; sxy += (x[i] - mx) * (y[i] - my); }
+    if (!(sxx > 0)) return null;
+    const b = sxy / sxx, a = my - b * mx, sse = Math.max(0, syy - b * sxy), df = n - 2;
+    const se = Math.sqrt(sse / df / sxx), tc = tInv(0.05, df), r = syy > 0 ? sxy / Math.sqrt(sxx * syy) : NaN;
+    return { n, a, b, se, lo: b - tc * se, hi: b + tc * se, r2: r * r, sma: (r >= 0 ? 1 : -1) * Math.sqrt(syy / sxx), mx, my, xmin: Math.min(...x), xmax: Math.max(...x) };
+  }
+  // ANCOVA on k groups: separate slopes vs common slope vs no group effect
+  function ancova(groups) { // groups: [{x:[], y:[]}] with ≥2 points each
+    const G = groups.filter(g => g.x.length >= 2), k = G.length;
+    if (k < 2) return null;
+    const X1 = [], X2 = [], X3 = [], Y = [];
+    G.forEach((g, gi) => g.x.forEach((x, i) => {
+      const d = G.map((_, j) => (j === gi ? 1 : 0)).slice(1);
+      X3.push([1, x]); X2.push([1, ...d, x]); X1.push([1, ...d, x, ...d.map(v => v * x)]); Y.push(g.y[i]);
+    }));
+    const full = ols(X1, Y), common = ols(X2, Y), none = ols(X3, Y);
+    if (!full || !common || !none || full.df < 1 || common.df < 1) return null;
+    const Fs = ((common.sse - full.sse) / (k - 1)) / (full.sse / full.df);
+    const Fg = ((none.sse - common.sse) / (k - 1)) / (common.sse / common.df);
+    const b = common.coef[k], seB = common.se[k], xbar = mean(Y.map((_, i) => X3[i][1]));
+    const adj = G.map((g, gi) => common.coef[0] + (gi ? common.coef[gi] : 0) + b * xbar);
+    return { k, slopeF: Fs, slopeDf: [k - 1, full.df], slopeP: fP(Fs, k - 1, full.df), groupF: Fg, groupDf: [k - 1, common.df], groupP: fP(Fg, k - 1, common.df),
+      commonSlope: b, commonSE: seB, xbar, adjusted: adj };
+  }
+
+  // ---- geometric morphometrics on outline semilandmarks
+  // configs: arrays [x0,y0,x1,y1,...] (same number of points). Generalised Procrustes analysis:
+  // centre, scale to unit centroid size, rotate to the mean (no reflection), iterate.
+  function gpa(configs) {
+    const k = configs[0].length / 2;
+    const cs = [];
+    const X = configs.map(c => {
+      let mx = 0, my = 0; for (let i = 0; i < k; i++) { mx += c[2 * i]; my += c[2 * i + 1]; } mx /= k; my /= k;
+      const o = new Float64Array(2 * k); let ss = 0;
+      for (let i = 0; i < k; i++) { o[2 * i] = c[2 * i] - mx; o[2 * i + 1] = c[2 * i + 1] - my; ss += o[2 * i] ** 2 + o[2 * i + 1] ** 2; }
+      const csz = Math.sqrt(ss); cs.push(csz); for (let i = 0; i < 2 * k; i++) o[i] /= csz || 1; return o;
+    });
+    const rot = (a, ref) => { let num = 0, den = 0; for (let i = 0; i < k; i++) { num += a[2 * i] * ref[2 * i + 1] - a[2 * i + 1] * ref[2 * i]; den += a[2 * i] * ref[2 * i] + a[2 * i + 1] * ref[2 * i + 1]; }
+      const t = Math.atan2(num, den), c = Math.cos(t), s2 = Math.sin(t); for (let i = 0; i < k; i++) { const x = a[2 * i], y = a[2 * i + 1]; a[2 * i] = c * x - s2 * y; a[2 * i + 1] = s2 * x + c * y; } };
+    let ref = Float64Array.from(X[0]);
+    for (let it = 0; it < 10; it++) {
+      for (const a of X) rot(a, ref);
+      const m = new Float64Array(2 * k); for (const a of X) for (let i = 0; i < 2 * k; i++) m[i] += a[i] / X.length;
+      let ss = 0; for (let i = 0; i < 2 * k; i++) ss += m[i] * m[i]; ss = Math.sqrt(ss); for (let i = 0; i < 2 * k; i++) m[i] /= ss;
+      let d = 0; for (let i = 0; i < 2 * k; i++) d += (m[i] - ref[i]) ** 2; ref = m; if (d < 1e-12) break;
+    }
+    for (const a of X) rot(a, ref);
+    return { aligned: X, mean: ref, centroidSize: cs };
+  }
+  const pdist = (a, b) => { let s2 = 0; for (let i = 0; i < a.length; i++) s2 += (a[i] - b[i]) ** 2; return Math.sqrt(s2); };
+  const meanConf = list => { const m = new Float64Array(list[0].length); for (const a of list) for (let i = 0; i < m.length; i++) m[i] += a[i] / list.length; return m; };
+  // between-group shape difference: sum over groups of n_g × squared distance of group mean to grand mean,
+  // tested by permuting group labels
+  function shapeTest(confs, labels, nPerm) {
+    nPerm = nPerm || 999;
+    const names = Array.from(new Set(labels)); if (names.length < 2) return null;
+    const grand = meanConf(confs);
+    const stat = lab => { let s2 = 0; for (const g of names) { const L = confs.filter((_, i) => lab[i] === g); if (!L.length) continue; s2 += L.length * pdist(meanConf(L), grand) ** 2; } return s2; };
+    const obs = stat(labels), r = rng(777), lab = labels.slice(); let ge = 0;
+    for (let p = 0; p < nPerm; p++) { for (let j = lab.length - 1; j > 0; j--) { const q = Math.floor(r() * (j + 1)); [lab[j], lab[q]] = [lab[q], lab[j]]; } if (stat(lab) >= obs - 1e-15) ge++; }
+    let tot = 0; for (const a of confs) tot += pdist(a, grand) ** 2;
+    return { ss: obs, r2: tot ? obs / tot : NaN, p: (ge + 1) / (nPerm + 1) };
+  }
+
+  function pcaCov(X) { // PCA on the covariance matrix (no standardising) — for Procrustes coordinates
+    const n = X.length, p = X[0].length, mu = new Float64Array(p);
+    for (const r of X) for (let j = 0; j < p; j++) mu[j] += r[j] / n;
+    const Z = X.map(r => Array.from(r, (v, j) => v - mu[j]));
+    const C = []; for (let i = 0; i < p; i++) { C.push(new Array(p).fill(0)); }
+    for (const z of Z) for (let i = 0; i < p; i++) { const zi = z[i]; if (!zi) continue; for (let j = i; j < p; j++) C[i][j] += zi * z[j]; }
+    for (let i = 0; i < p; i++) for (let j = i; j < p; j++) { C[i][j] /= Math.max(1, n - 1); C[j][i] = C[i][j]; }
+    const e = jacobi(C), tot = e.values.reduce((a, v) => a + Math.max(0, v), 0) || 1;
+    return { scores: Z.map(z => e.vectors.slice(0, 2).map(v => v.reduce((a, x, i) => a + x * z[i], 0))), explained: e.values.map(v => Math.max(0, v) / tot), vectors: e.vectors, mu };
+  }
+  const api = { pcaCov, gpa, pdist, meanConf, shapeTest, ols, tInv, regress, ancova, finite, mean, variance, sd, quantile, welch, hedgesG, anovaF, permutation, bh, pca, betai, tP, fP, lgamma };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.WingStats = api;
 })(typeof self !== 'undefined' ? self : this);
