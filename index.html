@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wing Pattern Lab</title>
+<meta name="description" content="Phenotype scanned butterfly wings in the browser: orange patches, eyespots, colour, melanisation, left-right asymmetry and population comparisons.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2034%2034%22%3E%3Cpath%20d%3D%22M17%2017C12%206%204%204%203%2010s4%209%2014%207zM17%2017c5-11%2013-13%2014-7s-4%209-14%207z%22%20fill%3D%22%233a2e25%22/%3E%3Cpath%20d%3D%22M17%2017c-8%201-11%205-9%2010s7%201%209-10zM17%2017c8%201%2011%205%209%2010s-7%201-9-10z%22%20fill%3D%22%234a3b2f%22/%3E%3Ccircle%20cx%3D%228%22%20cy%3D%2210%22%20r%3D%222.4%22%20fill%3D%22%23e8892a%22/%3E%3Ccircle%20cx%3D%2226%22%20cy%3D%2210%22%20r%3D%222.4%22%20fill%3D%22%23e8892a%22/%3E%3Ccircle%20cx%3D%2211.5%22%20cy%3D%2224%22%20r%3D%222.2%22%20fill%3D%22%23e8892a%22/%3E%3Ccircle%20cx%3D%2222.5%22%20cy%3D%2224%22%20r%3D%222.2%22%20fill%3D%22%23e8892a%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm, exact natural-history lab instrument — it measures, it does not decorate.
+   IDEA: a specimen-digitisation bench: the scan lies on a light table, numbered like a museum plate.
+   PICTURE: the live annotated scan (outlined patches, ringed eyespots, wing labels) is the hero.
+   COLOUR and TYPE: scanner-paper white, umber ink from the wing ground, Pararge orange, eyespot cyan; IBM Plex Sans, tabular figures.
+   LAYOUT: specimen rail left, viewer + wing cards right; tabs for populations, asymmetry, maps, method; stacks under 900px. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f3f0,#11100e);--surface:light-dark(#ffffff,#1a1815);--surface-2:light-dark(#faf9f7,#211e1a);
+  --ink:light-dark(#1f1a16,#efe9e2);--ink-2:light-dark(#655d56,#a79e95);--line:light-dark(#e3dfd9,#2f2a25);--line-2:light-dark(#cfc9c1,#463f38);
+  --accent:light-dark(#d16f17,#f0953a);--accent-ink:light-dark(#9a4c0b,#f6ad5f);--accent-wash:light-dark(#fbeee2,#2d2015);
+  --eye:light-dark(#0b8bab,#41c4e2);--good:light-dark(#006c10,#53c556);--warn:light-dark(#8a5a00,#fbb315);--bad:light-dark(#b3261e,#eb6263);
+  --s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888);--s4:light-dark(#f2a600,#d28e05);
+  --s5:light-dark(#ee7fac,#e24d8b);--s6:light-dark(#008a17,#0aac23);--s7:light-dark(#6a4ce2,#9887ef);--s8:light-dark(#ec4647,#eb6263);
+  --grid:light-dark(#ebe8e3,#2b2723);--axis:light-dark(#c2bcb4,#4a443d);--radius:10px}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+h1,h2,h3{margin:0;line-height:1.15;text-wrap:balance}
+h1{font-size:22px;font-weight:600;letter-spacing:-.01em}
+h2{font-size:20px;font-weight:600}
+h3{font-size:16px;font-weight:600}
+p{margin:0 0 .6em}
+a{color:var(--accent-ink)}
+.num,td.n,th.n{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.muted{color:var(--ink-2)}
+.small{font-size:13px}
+/* ---------- top bar */
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px max(2vw,14px);background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto}
+.actions{display:flex;gap:8px;align-items:center}
+.brand svg{flex:none}
+.brand p{margin:0;font-size:13px;color:var(--ink-2)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);cursor:pointer;white-space:nowrap;font-weight:500}
+.btn:hover{background:var(--surface-2)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{filter:brightness(1.05)}
+.btn.ghost{border-color:transparent;background:transparent}
+.btn.small{min-height:32px;padding:0 10px;font-size:13px}
+.btn:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--eye);outline-offset:2px}
+.menu{position:relative}
+.menu>summary{list-style:none}.menu>summary::-webkit-details-marker{display:none}
+.menu-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:250px;padding:6px;background:var(--surface);border:1px solid var(--line-2);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.16)}
+.menu-pop button{display:block;width:100%;text-align:left;min-height:40px;padding:6px 10px;border:0;border-radius:6px;background:none;cursor:pointer}
+.menu-pop button:hover{background:var(--surface-2)}
+.menu-pop hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+/* ---------- shell */
+.shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:calc(100vh - 62px)}
+.rail{border-right:1px solid var(--line);background:var(--surface-2);padding:14px;display:flex;flex-direction:column;gap:12px;position:sticky;top:62px;height:calc(100vh - 62px);overflow:auto}
+.drop{border:1.5px dashed var(--line-2);border-radius:var(--radius);padding:14px;text-align:center;font-size:13px;color:var(--ink-2)}
+.drop.over{border-color:var(--accent);background:var(--accent-wash);color:var(--ink)}
+.speclist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.spec{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px;border-radius:8px;border:1px solid transparent;cursor:pointer;background:none;text-align:left;width:100%}
+.spec:hover{background:var(--surface)}
+.spec[aria-current=true]{background:var(--surface);border-color:var(--line-2);box-shadow:inset 3px 0 0 var(--accent)}
+.spec img,.spec .ph{width:52px;height:52px;object-fit:contain;border-radius:6px;background:var(--surface);border:1px solid var(--line)}
+.spec b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spec small{display:block;color:var(--ink-2);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.badge{font-size:11px;padding:1px 6px;border-radius:99px;border:1px solid var(--line-2);color:var(--ink-2);white-space:nowrap}
+.badge.warn{border-color:var(--warn);color:var(--warn)}
+.progress{height:4px;border-radius:2px;background:var(--line);overflow:hidden}.progress>i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
+main{padding:16px max(2vw,14px) 48px;display:flex;flex-direction:column;gap:16px}
+.tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);padding-bottom:0}
+.tab{flex:none;border:0;background:none;padding:10px 14px;min-height:44px;cursor:pointer;color:var(--ink-2);font-weight:500;border-bottom:2px solid transparent;white-space:nowrap}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.view{display:none;flex-direction:column;gap:16px}.view.on{display:flex}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.card>h3{margin-bottom:8px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--ink-2)}
+input[type=text],input[type=number],select,textarea{min-height:40px;padding:6px 10px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface);font-size:16px;color:var(--ink)}
+textarea{min-height:140px;width:100%;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;min-height:36px;padding:0 12px;cursor:pointer;font-size:14px;color:var(--ink-2)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--surface)}
+/* ---------- specimen view */
+.spec-head{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.spec-head .f input,.spec-head .f select{width:100%}
+.meta{display:grid;grid-template-columns:repeat(4,minmax(110px,1fr));gap:10px;flex:1}
+.bench{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+.viewer{position:relative;height:min(72vh,720px);min-height:360px;border-radius:var(--radius);background:light-dark(#ecebe7,#0c0b0a);overflow:hidden;touch-action:none;border:1px solid var(--line)}
+.viewer canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+.viewer .vmsg{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:var(--ink-2)}
+.viewer .busy{position:absolute;inset:0;display:none;place-items:center;background:color-mix(in srgb,var(--bg) 60%,transparent);font-weight:500}
+.viewer.loading .busy{display:grid}
+.vtools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.readout{min-height:44px;font-size:13px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--ink-2);align-items:center}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px;border:1px solid var(--line-2)}
+.side-panel{display:flex;flex-direction:column;gap:12px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:14px}
+.kv dt{color:var(--ink-2);white-space:nowrap}.kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.wings{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.wing{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px;cursor:pointer;display:flex;flex-direction:column;gap:10px}
+.wing[aria-selected=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.wing.excl{opacity:.55}
+.wing header{display:flex;align-items:center;gap:8px}
+.wing header b{font-size:16px}
+.wing header select{margin-left:auto;min-height:32px;font-size:13px;padding:2px 6px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:3px 8px;border-radius:99px;background:var(--surface-2);border:1px solid var(--line);font-variant-numeric:tabular-nums}
+.check{display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer}.check input{margin:2px 0 0;flex:none;width:16px;height:16px;accent-color:var(--accent)}
+.sw{width:14px;height:14px;border-radius:4px;border:1px solid rgba(0,0,0,.15);flex:none}
+.big{font-size:28px;font-weight:600;line-height:1;font-variant-numeric:normal}
+.stats3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stats3 div{display:flex;flex-direction:column;gap:2px}
+.stats3 small{color:var(--ink-2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-weight:500;color:var(--ink-2);font-size:13px}
+tr.sel td{background:var(--accent-wash)}
+tbody tr:hover td{background:var(--surface-2)}
+.scroll{overflow-x:auto}
+details.panel>summary{cursor:pointer;font-weight:600;font-size:16px;min-height:32px;display:flex;align-items:center;gap:8px}
+.sliders{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px 20px;margin-top:12px}
+.sl{display:flex;flex-direction:column;gap:2px;font-size:13px}
+.sl span{display:flex;justify-content:space-between;color:var(--ink-2)}
+.sl output{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px}
+.hist{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;margin-top:12px}
+.hist canvas{border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.fig{position:relative;min-height:320px}
+.fig>svg{position:absolute;inset:0}
+.fig.short{min-height:260px}
+.empty-fig{color:var(--ink-2);padding:24px 0}
+.grid{stroke:var(--grid);stroke-width:1}
+.axis{stroke:var(--axis);stroke-width:1}
+.ref{stroke:var(--ink-2);stroke-width:1}
+.median{stroke:var(--ink);stroke-width:2;stroke-linecap:round}
+.tick{fill:var(--ink-2);font-size:12px;font-variant-numeric:tabular-nums}
+.tick.strong{fill:var(--ink);font-weight:500}
+.axis-title{fill:var(--ink-2);font-size:12px}
+.mark{cursor:default}
+.tip{position:fixed;z-index:50;display:none;pointer-events:none;background:var(--ink);color:var(--surface);font-size:13px;padding:6px 9px;border-radius:6px;max-width:260px;line-height:1.35}
+.statline{font-size:14px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.statline b{color:var(--ink);font-weight:600}
+.note{font-size:13px;color:var(--ink-2);border-left:3px solid var(--line-2);padding:2px 0 2px 10px}
+.empty{padding:28px;text-align:center;color:var(--ink-2);border:1.5px dashed var(--line-2);border-radius:var(--radius)}
+.maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.mapc{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.mapc canvas{width:100%;max-width:300px;aspect-ratio:1;image-rendering:auto;background:var(--surface-2);border-radius:8px;border:1px solid var(--line)}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap}
+.thumbs figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--ink-2);max-width:84px}
+.thumbs canvas{width:80px;height:80px;border-radius:6px;background:var(--surface-2);border:1px solid var(--line)}
+.ramp{height:10px;border-radius:5px;width:220px;max-width:100%}
+.method{max-width:820px}
+.method h3{margin:18px 0 6px}
+.method li{margin-bottom:4px}
+pre{background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto;font-size:13px}
+#toastAct{margin-left:12px;border:0;background:none;color:inherit;font-weight:600;text-decoration:underline;cursor:pointer;min-height:28px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:60;background:var(--ink);color:var(--surface);padding:10px 16px;border-radius:8px;font-size:14px;display:none;max-width:90vw}
+dialog{border:1px solid var(--line-2);border-radius:12px;background:var(--surface);color:var(--ink);max-width:640px;width:calc(100% - 32px)}
+dialog::backdrop{background:rgba(0,0,0,.35)}
+@media (max-width:1100px){.bench{grid-template-columns:minmax(0,1fr)}.meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){.brand p{display:none}}
+@media (max-width:900px){.shell{grid-template-columns:minmax(0,1fr)}.rail{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}.speclist{flex-direction:row;overflow-x:auto}.spec{width:220px;flex:none}.grid2{grid-template-columns:minmax(0,1fr)}.viewer{height:62vh}}
+@media (max-width:600px){h1{font-size:19px}.actions .btn{padding:0 10px}.meta{grid-template-columns:minmax(0,1fr)}table{font-size:13px}.stats3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M17 17C12 6 4 4 3 10s4 9 14 7z" fill="var(--ink)"/><path d="M17 17c5-11 13-13 14-7s-4 9-14 7z" fill="var(--ink)"/><path d="M17 17c-8 1-11 5-9 10s7 1 9-10z" fill="var(--ink)" opacity=".82"/><path d="M17 17c8 1 11 5 9 10s-7 1-9-10z" fill="var(--ink)" opacity=".82"/><circle cx="8" cy="10" r="2.2" fill="#e8892a"/><circle cx="26" cy="10" r="2.2" fill="#e8892a"/><circle cx="11.5" cy="24" r="2" fill="#e8892a"/><circle cx="22.5" cy="24" r="2" fill="#e8892a"/><circle cx="11.5" cy="24" r=".9" fill="#111"/><circle cx="22.5" cy="24" r=".9" fill="#111"/></svg>
+    <div><h1>Wing Pattern Lab</h1><p>Phenotype scanned butterfly wings and compare populations</p></div>
+  </div>
+  <div class="actions">
+  <button class="btn primary" id="addBtn" type="button">Add scans</button>
+  <input type="file" id="fileIn" accept="image/*" multiple hidden>
+  <input type="file" id="projIn" accept=".json,application/json" hidden>
+  <details class="menu" id="projMenu"><summary class="btn">Project</summary>
+    <div class="menu-pop">
+      <button type="button" data-act="save-json">Save project (.json)</button>
+      <button type="button" data-act="open-json">Open project…</button>
+      <hr>
+      <button type="button" data-act="meta">Import population / sex table…</button>
+      <button type="button" data-act="clear">Remove all specimens</button>
+    </div>
+  </details>
+  <details class="menu" id="expMenu"><summary class="btn">Export</summary>
+    <div class="menu-pop">
+      <button type="button" data-act="csv-ind">Individuals (.csv) — one row per specimen</button>
+      <button type="button" data-act="csv-wing">Wings (.csv) — one row per wing</button>
+      <button type="button" data-act="csv-el">Patches &amp; eyespots (.csv)</button>
+      <hr>
+      <button type="button" data-act="png">Current overlay image (.png)</button>
+      <button type="button" data-act="copy-ind">Copy individuals table</button>
+    </div>
+  </details>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="rail" aria-label="Specimens">
+    <div class="drop" id="drop">Drop scans here (JPEG or PNG; one specimen per image, wings spread on a light background)</div>
+    <label class="check muted"><input type="checkbox" id="popFromName"><span>Take population from the file name, up to the first “_” (e.g. <code>SiteA_07.jpg</code>)</span></label>
+    <div class="progress" id="prog" hidden><i></i></div>
+    <div class="small muted" id="queueNote"></div>
+    <ul class="speclist" id="specList"></ul>
+  </aside>
+
+  <main>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button class="tab" role="tab" data-v="specimen" aria-selected="true">Specimen</button>
+      <button class="tab" role="tab" data-v="populations" aria-selected="false">Populations</button>
+      <button class="tab" role="tab" data-v="asymmetry" aria-selected="false">Asymmetry</button>
+      <button class="tab" role="tab" data-v="maps" aria-selected="false">Pattern maps</button>
+      <button class="tab" role="tab" data-v="method" aria-selected="false">Method</button>
+    </nav>
+
+    <!-- ================= specimen ================= -->
+    <section class="view on" id="v-specimen">
+      <div id="specEmpty" class="empty" hidden>Add a scan to start. Each image should hold one specimen with its wings spread (forewings above hindwings) on white paper.</div>
+      <div id="specBody">
+        <div class="spec-head">
+          <div class="meta">
+            <label class="f">Specimen ID<input type="text" id="mId" autocomplete="off"></label>
+            <label class="f">Population<input type="text" id="mPop" list="popList" autocomplete="off" placeholder="e.g. Site A"></label>
+            <label class="f">Sex<select id="mSex"><option value="">Unknown</option><option value="F">Female</option><option value="M">Male</option></select></label>
+            <label class="f">Notes<input type="text" id="mNotes" autocomplete="off"></label>
+          </div>
+          <datalist id="popList"></datalist>
+        </div>
+        <div class="bench" style="margin-top:14px">
+          <div>
+            <div class="vtools">
+              <div class="seg" id="ovSeg" role="group" aria-label="Overlay">
+                <button type="button" data-ov="outlines" aria-pressed="true">Outlines</button>
+                <button type="button" data-ov="classes" aria-pressed="false">Classes</button>
+                <button type="button" data-ov="darkness" aria-pressed="false">Melanin map</button>
+                <button type="button" data-ov="photo" aria-pressed="false">Photo</button>
+              </div>
+              <div class="seg" role="group" aria-label="Zoom">
+                <button type="button" id="zOut" aria-label="Zoom out">−</button>
+                <button type="button" id="zFit">Fit</button>
+                <button type="button" id="zIn" aria-label="Zoom in">+</button>
+              </div>
+              <button type="button" class="btn small" id="scaleBtn">Measure scale bar</button>
+            </div>
+            <div class="viewer" id="viewer"><canvas id="vc"></canvas><div class="vmsg" id="vmsg" hidden></div><div class="busy">Analysing…</div></div>
+            <div class="row" style="justify-content:space-between;margin-top:8px">
+              <div class="legend" id="legend"></div>
+            </div>
+            <div class="readout" id="readout">Hover the scan for colour values. Click a patch or eyespot to exclude it; click again to restore. Shift-click the centre of a missed eyespot to add it.</div>
+          </div>
+          <div class="side-panel">
+            <div class="card">
+              <h3>Calibration</h3>
+              <p class="small muted" id="calNote"></p>
+              <div class="row">
+                <label class="f" style="flex:1">Scan resolution (dpi), all scans<input type="number" id="dpiIn" min="50" max="12800" step="1" placeholder="e.g. 1200"></label>
+              </div>
+              <div id="scaleForm" class="row" hidden style="margin-top:8px">
+                <label class="f" style="flex:1">Scale-bar length (mm)<input type="number" id="scaleMm" min="0.01" step="0.01" value="10"></label>
+                <button type="button" class="btn small" id="scaleOk">Set</button>
+                <button type="button" class="btn small ghost" id="scaleCancel">Cancel</button>
+              </div>
+              <button type="button" class="btn small ghost" id="scaleClear" hidden>Remove scale bar for this specimen</button>
+            </div>
+            <div class="card">
+              <h3>This specimen</h3>
+              <dl class="kv" id="specKv"></dl>
+              <button type="button" class="btn small" id="rmSpec" style="margin-top:12px">Remove this specimen</button>
+            </div>
+          </div>
+        </div>
+        <h2 style="margin:18px 0 10px">Wings</h2>
+        <div class="wings" id="wingCards"></div>
+        <div class="card" style="margin-top:14px">
+          <div class="row" style="justify-content:space-between"><h3 id="elTitle">Pattern elements</h3><span class="small muted">Tick boxes include or exclude an element; changes are saved with the project.</span></div>
+          <div class="scroll"><table id="elTable"></table></div>
+        </div>
+        <details class="card panel" id="settingsPanel" style="margin-top:14px">
+          <summary>Detection settings <span class="badge" id="staleBadge" hidden></span></summary>
+          <p class="small muted" style="margin-top:8px">Changes preview on this specimen. Use the same settings for every specimen you compare: press “Apply to all” before exporting.</p>
+          <div class="sliders" id="sliders"></div>
+          <div class="hist">
+            <canvas id="histCv" width="360" height="260" aria-label="Colour histogram of wing pixels"></canvas>
+            <div class="small muted" style="max-width:360px">
+              <p><b style="color:var(--ink)">Where the thresholds cut.</b> Each pixel of the wings is placed by lightness (L*, up) and chroma (C*, right); darker cells hold more pixels. Orange patches sit upper right, the melanised ground lower left, eyespot discs at the very bottom.</p>
+              <p>Orange lines: patch thresholds. Cyan line: eyespot disc darkness. Grey line: melanised threshold.</p>
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button type="button" class="btn primary" id="applyAll">Apply to all specimens</button>
+            <button type="button" class="btn" id="resetSet">Reset to defaults</button>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ================= populations ================= -->
+    <section class="view" id="v-populations">
+      <div class="card">
+        <div class="row">
+          <label class="f">Trait<select id="cTrait"></select></label>
+          <label class="f">Group by<select id="cBy"><option value="pop">Population</option><option value="sex">Sex</option><option value="popsex">Population × sex</option></select></label>
+        </div>
+      </div>
+      <div id="popEmpty" class="empty" hidden></div>
+      <div class="card" id="popMain">
+        <h3 id="cTitle"></h3>
+        <p class="statline" id="cStats"></p>
+        <div class="fig" id="stripFig"></div>
+        <div class="legend" id="cLegend"></div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><h3>Every trait by group</h3><span class="small muted">Mean ± SD (n). q = Benjamini–Hochberg across the traits shown. Click a row to plot it.</span></div>
+        <div class="scroll"><table id="traitTable"></table></div>
+      </div>
+      <div class="grid2">
+        <div class="card">
+          <h3>Relationship between two traits</h3>
+          <div class="row" style="margin:8px 0">
+            <label class="f">x<select id="sX"></select></label>
+            <label class="f">y<select id="sY"></select></label>
+          </div>
+          <div class="fig" id="scatFig"></div>
+        </div>
+        <div class="card">
+          <h3>Morphospace (PCA of standardised traits)</h3>
+          <p class="small muted" id="pcaNote"></p>
+          <div class="fig" id="pcaFig"></div>
+          <div class="scroll"><table id="pcaTable"></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= asymmetry ================= -->
+    <section class="view" id="v-asymmetry">
+      <div class="card">
+        <h3>Left against right in this specimen</h3>
+        <p class="small muted">Both wings registered on the same frame (right wing mirrored). Orange where both sides carry orange; blue where only the left does; red where only the right does.</p>
+        <div class="maps" id="asymMaps"></div>
+        <div class="legend" style="margin-top:8px"><span><i style="background:#e8892a"></i>orange on both sides</span><span><i style="background:var(--s1)"></i>left only</span><span><i style="background:var(--s8)"></i>right only</span><span><i style="background:#cfc9c1"></i>ground</span></div>
+        <div class="scroll" style="margin-top:12px"><table id="asymTable"></table></div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h3>Asymmetry across specimens</h3>
+          <label class="f">Trait<select id="aTrait"></select></label>
+        </div>
+        <p class="statline" id="aStats"></p>
+        <div class="fig" id="asymFig"></div>
+        <div class="scroll"><table id="faTable"></table></div>
+        <p class="note" style="margin-top:10px">Signed asymmetry (left − right) centred on zero with symmetric scatter is fluctuating asymmetry; a mean shifted away from zero is directional asymmetry. Measurement error inflates FA — re-scan a subset and compare repeats before interpreting small differences.</p>
+      </div>
+    </section>
+
+    <!-- ================= maps ================= -->
+    <section class="view" id="v-maps">
+      <div class="card">
+        <div class="row">
+          <div class="seg" id="mWing" role="group" aria-label="Wing"><button type="button" data-w="F" aria-pressed="true">Forewing</button><button type="button" data-w="H" aria-pressed="false">Hindwing</button></div>
+          <label class="f">Map<select id="mMode"><option value="colour">Average colour</option><option value="orange">Orange frequency</option><option value="eye">Eyespot frequency</option><option value="dark">Melanisation (mean L*)</option></select></label>
+        </div>
+        <p class="small muted" style="margin-top:8px">Every wing is registered on a common frame (centroid, base direction and size, then fine-tuned to the mean wing), right wings mirrored onto left. Each map averages all wings of a group, left and right together; it is a pattern-frequency picture, not a test.</p>
+        <div class="row" id="mRampRow"></div>
+      </div>
+      <div class="maps" id="mapGrid"></div>
+      <div class="card">
+        <div class="row">
+          <h3 style="margin-right:auto">Difference between two groups</h3>
+          <label class="f">Group A<select id="mA"></select></label>
+          <label class="f">Group B<select id="mB"></select></label>
+        </div>
+        <div class="row" style="align-items:flex-start;margin-top:10px">
+          <div class="mapc" style="width:300px"><canvas id="diffCv" width="128" height="128"></canvas></div>
+          <div class="small muted" style="max-width:420px"><div class="ramp" id="diffRamp"></div><div class="row" style="justify-content:space-between;width:220px"><span>B higher</span><span>equal</span><span>A higher</span></div><p style="margin-top:10px" id="diffNote"></p></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Registered wings (check the alignment)</h3>
+        <div class="thumbs" id="thumbs"></div>
+      </div>
+    </section>
+
+    <!-- ================= method ================= -->
+    <section class="view" id="v-method">
+      <div class="card method" id="methodBody"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="metaDlg">
+  <form method="dialog" id="metaForm">
+    <h3>Import population / sex table</h3>
+    <p class="small muted">Paste CSV or tab-separated text with a header row. Recognised columns: <code>file</code> (image file name), <code>population</code>, <code>sex</code>, <code>id</code>. Rows are matched to scans by file name, with or without extension.</p>
+    <textarea id="metaText" placeholder="file,population,sex,id&#10;PA_01.jpg,Site A,F,PA01&#10;PB_07.jpg,Site B,M,PB07"></textarea>
+    <p class="small" id="metaMsg"></p>
+    <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn" value="cancel" type="submit">Cancel</button><button class="btn primary" id="metaApply" type="button">Apply</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast" role="status"><span id="toastMsg"></span><button type="button" id="toastAct" hidden></button></div>
+
+<script src="core.js"></script>
+<script src="stats.js"></script>
+<script src="charts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
