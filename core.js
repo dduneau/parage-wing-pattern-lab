@@ -458,7 +458,7 @@
     let oL = 0, oN = 0;
     for (let i = 0; i < n; i++) if (orange[i]) { oL += Lw[i]; oN++; }
     const Lref = oN > 50 ? oL / oN : NaN;
-    const castRays = (ecx, ecy, r0, L0) => {
+    const castRays = (ecx, ecy, r0, L0, manualMode) => {
       const rmax = Math.max(12, 3.5 * r0, 0.08 * len);
       const top = isFinite(Lref) ? Math.max(Lref, L0 + 2 * opt.eyeRingContrast) : L0 + 2 * opt.eyeRingContrast;
       const lo = L0 + 0.3 * (top - L0), half = L0 + 0.5 * (top - L0);
@@ -470,7 +470,19 @@
         // first reach the dark disc (skipping a light pupil), then find the half-level crossing
         let j = 0; while (j < prof.length && !(prof[j] <= lo)) j++;
         if (j >= prof.length || j * STEP > Math.max(0.75 * r0 + 2, 0.02 * len)) continue;
+        const j0 = j;
+        // an eyespot added by hand may touch dark ground: on transects without coloured scales, take the
+        // edge halfway between the disc and the ground just outside it (local reference)
+        const localEdge = () => {
+          let j1 = j0; while (j1 < prof.length && !(prof[j1] >= L0 + opt.eyeRingContrast)) j1++;
+          if (j1 >= prof.length) return NaN;
+          const ov = prof.slice(j1, j1 + Math.max(3, Math.round(0.3 * r0 / STEP))).filter(v => !isNaN(v)).sort((a, b) => a - b);
+          const hl = L0 + 0.5 * (ov[ov.length >> 1] - L0);
+          let k = j0; while (k < j1 && !(prof[k] >= hl)) k++;
+          return k ? (k - 1 + (hl - prof[k - 1]) / Math.max(1e-6, prof[k] - prof[k - 1])) * STEP : NaN;
+        };
         while (j < prof.length && !(prof[j] >= half)) j++;
+        if (manualMode && (j >= prof.length || j === 0)) { const le = localEdge(); if (le > 0 && le <= 3 * r0 + 0.03 * len) radii[r] = le; continue; }
         if (j >= prof.length || j === 0) continue;
         const re = (j - 1 + (half - prof[j - 1]) / Math.max(1e-6, prof[j] - prof[j - 1])) * STEP;
         if (re > 3 * r0 + 0.03 * len) continue;
@@ -482,7 +494,7 @@
           const i = py * w + px;
           if (orange[i] || Math.hypot(aw[i], bw[i]) >= opt.orangeC * 0.6) { coloured = true; pk = patchLab_tmp(pl, patchOf, i); break; }
         }
-        if (!coloured) continue;
+        if (!coloured) { if (manualMode) { const le = localEdge(); if (le > 0 && le <= 3 * r0 + 0.03 * len) radii[r] = le; } continue; }
         radii[r] = re;
         if (pk) hits[pk] = (hits[pk] || 0) + 1;
         let t = re + 1, seen = false;
@@ -497,8 +509,8 @@
       return { radii, outs, hits };
     };
     // cast, then refine the centre by fitting a circle to the edge points (≤3 iterations)
-    const measureAt = (ecx0, ecy0, r0, L0) => {
-      let ecx = ecx0, ecy = ecy0, R = castRays(ecx, ecy, r0, L0);
+    const measureAt = (ecx0, ecy0, r0, L0, manualMode) => {
+      let ecx = ecx0, ecy = ecy0, R = castRays(ecx, ecy, r0, L0, manualMode);
       for (let it = 0; it < 3; it++) {
         const pts = [];
         R.radii.forEach((v, q) => { if (!isNaN(v)) { const th = 2 * Math.PI * q / NR; pts.push([ecx + Math.cos(th) * v, ecy + Math.sin(th) * v]); } });
@@ -506,7 +518,7 @@
         const fit = fitCircle(pts); if (!fit) break;
         if (Math.hypot(fit[0] - ecx0, fit[1] - ecy0) > 1.5 * r0 + 3) break; // drifted off the seed
         const moved = Math.hypot(fit[0] - ecx, fit[1] - ecy);
-        ecx = fit[0]; ecy = fit[1]; R = castRays(ecx, ecy, r0, L0);
+        ecx = fit[0]; ecy = fit[1]; R = castRays(ecx, ecy, r0, L0, manualMode);
         if (moved < 0.5) break;
       }
       const radii = R.radii;
@@ -606,6 +618,21 @@
     }
     // eyespots added by hand (shift-click): measured the same way, accepted if a few transects find a ring
     for (const pt of (manualPts || [])) {
+      // an eyespot drawn by hand (centre + edge): taken as given
+      if (pt.kind === 'circle' && pt.r > 1) {
+        const lx = pt.x - x0, ly = pt.y - y0;
+        if (lx < 0 || ly < 0 || lx >= w || ly >= h || !m[Math.round(ly) * w + Math.round(lx)]) continue;
+        const vv = [];
+        for (let y = Math.max(0, Math.floor(ly - pt.r)); y <= Math.min(h - 1, Math.ceil(ly + pt.r)); y++)
+          for (let x = Math.max(0, Math.floor(lx - pt.r)); x <= Math.min(w - 1, Math.ceil(lx + pt.r)); x++)
+            if (Math.hypot(x - lx, y - ly) <= pt.r) vv.push(Ls[y * w + x]);
+        vv.sort((a, b) => a - b);
+        const c = { cx: pt.x, cy: pt.y, lcx: lx, lcy: ly, radii: new Array(NR).fill(pt.r), rmed: pt.r, nAcc: NR, L0: vv.length ? vv[Math.floor(vv.length * 0.25)] : NaN,
+          cv: 0, mad: 0, runs: 0, longRuns: 0, nGaps: 0, ringClosure: NaN, ringDiamPx: NaN, patchId: null, okStr: 'drawn', manual: true, drawn: true, seedCirc: NaN };
+        cands = cands.filter(o => Math.hypot(o.cx - c.cx, o.cy - c.cy) >= o.rmed + c.rmed);
+        cands.push(c);
+        continue;
+      }
       if (pt.kind !== 'add') continue;
       const lx = pt.x - x0, ly = pt.y - y0;
       if (lx < 1 || ly < 1 || lx >= w - 1 || ly >= h - 1 || !m[Math.round(ly) * w + Math.round(lx)]) continue;
@@ -629,7 +656,7 @@
       }
       est.sort((a, b) => a - b);
       const r0 = Math.max(2, est.length ? est[Math.floor(est.length * 0.3)] : 0.02 * len); // earliest ring hits = disc edge; later ones leak along veins
-      const c = measureAt(lx, ly, r0, L0);
+      const c = measureAt(lx, ly, r0, L0, true);
       if (opt.debug) console.log('manual eyespot', { lx, ly, L0, r0, est: est.map(v => v.toFixed(1)).join(' '), ok: c.okStr, d: 2 * c.rmed, cx: c.cx, cy: c.cy });
       if (c.nAcc < 4) continue;
       c.manual = true; c.seedCirc = NaN;
@@ -685,7 +712,7 @@
     // ---- manual exclusions (points in image coordinates)
     if (manual && manual.length) {
       for (const pt of manual) {
-        if (pt.kind === 'add') continue;
+        if (pt.kind !== 'x') continue;
         const lx = Math.round(pt.x) - x0, ly = Math.round(pt.y) - y0;
         if (lx < 0 || ly < 0 || lx >= w || ly >= h) continue;
         const i = ly * w + lx;

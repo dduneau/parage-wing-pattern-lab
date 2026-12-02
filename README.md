@@ -29,16 +29,21 @@ The app's **Method** tab documents every definition and threshold.
 
 1. **Scan** each specimen with its wings spread on white paper: forewings above hindwings, wing bases toward the centre, the same side (dorsal or ventral) up for every specimen. Keep the scanner, resolution and settings identical; switch off automatic colour correction and sharpening.
 2. **Add scans** (JPEG or PNG; TIFF and RAW must be converted first). Several at once is fine.
-3. **Calibrate**: type the scanner resolution (dpi), or click *Measure scale bar* on a ruler in the scan. Without it, sizes stay in pixels.
-4. **Check each specimen** in the *Specimen* tab: click a patch or eyespot to exclude it, shift-click the centre of a missed eyespot to add it, tick *Exclude this wing* for damaged wings, relabel a wing if the layout was unusual.
-5. **Label populations**: type them, tick *Take population from the file name* (`SiteA_07.jpg` → `SiteA`), or use *Project → Import population / sex table* with a CSV like:
+3. **Calibrate**: the scan resolution is read from the file when it is stored there (EXIF, Photoshop, XMP, JFIF or PNG metadata; values under 150 dpi are treated as placeholders). Otherwise type it — *This scan (dpi)* for one specimen, *All other scans (dpi)* as the default — or click *Measure scale bar* on a ruler in the scan. Without a scale, sizes stay in pixels. Re-saving or resizing an image in some programs drops or falsifies the stored resolution, so analyse the scanner's original files.
+4. **Check each specimen** in the *Specimen* tab:
+   - click a patch or eyespot to exclude it (click again to restore);
+   - shift-click the centre of a missed eyespot to measure it automatically, or use *Draw an eyespot* (centre, then edge) when its edge cannot be found;
+   - set *Use this wing for* to *pattern and colour only* when the outline is torn or notched (the app flags likely damage), or *nothing* to exclude it;
+   - set *Surface scanned* (upperside or underside);
+   - relabel a wing if the layout was unusual.
+5. **Label specimens**: type the population, tick *Take population from the file name* (`SiteA_07.jpg` → `SiteA`), or use *Project → Import specimen table* with a CSV like:
 
    ```
-   file,population,sex,id
-   SiteA_07.jpg,Site A,F,A07
+   file,population,sex,id,surface,dpi
+   SiteA_07.jpg,Site A,F,A07,dorsal,1200
    ```
 
-6. **Compare** in the *Populations*, *Asymmetry* and *Pattern maps* tabs.
+6. **Compare** in the *Populations*, *Asymmetry* and *Pattern maps* tabs, one surface at a time (*Surface* filter in Populations).
 7. **Export** CSV files (*Export* menu) for statistics in R or Python: one row per specimen, per wing, or per patch/eyespot.
 8. **Save the project** (*Project → Save project*) to keep labels, calibration and corrections. Re-opening a project restores the measurements; drop the scans again to see them and to rebuild the pattern maps.
 
@@ -65,7 +70,20 @@ To run it on your own computer, open a terminal in this folder and run `python3 
 | `example.jpg` | example specimen loaded at start — delete it to start empty |
 | `.nojekyll` | tells GitHub Pages to serve the files as they are |
 
-## Limitations
+## Limitations and how to deal with them
+
+| Situation | What happens | What to do |
+|---|---|---|
+| Black eyespot disc sunk in very dark ground (dark uppersides) | The disc has no clear edge on the dark side and may be missed | *Draw an eyespot* (centre, then edge) |
+| Worn or faded specimens with grey eyespot discs | Discs are not dark enough to be detected | Shift-click each eyespot; raising *Eyespot disc darker than L\** finds them too but adds false detections on other specimens |
+| Underside forewing eyespots (small, lighter disc) | Often missed | Shift-click them |
+| Underside hindwings (eyespots reduced to white pupils, mottled pattern) | No eyespots are reported; orange "patches" are fragments of pale mottling | Compare undersides only with undersides, and use colour, melanisation and the pattern maps rather than patch counts |
+| Torn or bird-pecked wings | Outline traits are biased; the wing card flags notched outlines and left–right area differences over 10 % | *Use this wing for: pattern and colour only* |
+| Dust and scales on the paper | Small specks are ignored; large debris could be taken as a wing | Clean the glass and paper; set a stray blob to *Not a wing* |
+| Scans at different resolutions | Sizes in mm are wrong if one dpi is assumed for all | Enter *This scan (dpi)* or a `dpi` column in the specimen table |
+
+Other points:
+
 
 - Default thresholds were tuned on Speckled Wood scans (orange patches, black eyespots with white pupils) at about 35 px/mm. Pale cream spots or other species need the orange thresholds adjusted; the lightness–chroma histogram under *Detection settings* shows where they cut.
 - Flatbed-scanner colour is device-dependent and blind to UV. Colour values are comparable only within one scanner set-up. *Normalise colours to the paper* white-balances each scan on its paper background; a grey card or colour chart on every scan is still recommended.

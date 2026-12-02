@@ -19,7 +19,7 @@ const DEFAULTS = Object.assign({}, Core.DEFAULTS, { dpi: '', maxSide: 2400 });
 const state = {
   specs: [], cur: null, settings: Object.assign({}, DEFAULTS), overlay: 'outlines', selWing: 0,
   heavy: null, busy: 0, view: 'specimen',
-  cmp: { trait: 'H.eyeMax', by: 'pop', x: 'F.length', y: 'H.eyeMax' },
+  cmp: { trait: 'H.eyeMax', by: 'pop', x: 'F.length', y: 'H.eyeMax', surface: 'all' },
   asym: { trait: 'H.eyeMax' }, maps: { wing: 'F', mode: 'colour', a: '', b: '' }
 };
 const settingsKey = () => JSON.stringify(Object.keys(Core.DEFAULTS).filter(k => k !== 'debug').map(k => state.settings[k]).concat([state.settings.maxSide]));
@@ -75,7 +75,7 @@ async function readDpi(file) {
     const u16 = (i, le) => (le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1]);
     const u32 = (i, le) => (le ? (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0 : ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0);
     if (b[0] === 0xFF && b[1] === 0xD8) {
-      let i = 2, jfif = null, exif = null;
+      let i = 2, jfif = null, exif = null, psd = null, xmp = null;
       while (i + 4 < b.length && b[i] === 0xFF) {
         const mk = b[i + 1], len = u16(i + 2);
         if (mk === 0xE0 && b[i + 4] === 0x4A && b[i + 5] === 0x46 && b[i + 6] === 0x49 && b[i + 7] === 0x46) {
@@ -92,11 +92,29 @@ async function readDpi(file) {
           }
           if (xr) exif = unit === 3 ? xr * 2.54 : xr;
         }
+        // Photoshop image resources: 8BIM block 0x03ED (ResolutionInfo, 16.16 fixed point)
+        if (mk === 0xED) {
+          const end = i + 2 + len;
+          for (let k = i + 4; k + 12 < end; k++) {
+            if (!(b[k] === 0x38 && b[k + 1] === 0x42 && b[k + 2] === 0x49 && b[k + 3] === 0x4D)) continue;
+            const id = u16(k + 4), nl = b[k + 6], nameLen = (nl + 1) % 2 ? nl + 2 : nl + 1;
+            const sz = u32(k + 6 + nameLen), d = k + 10 + nameLen;
+            if (id === 0x03ED && d + 8 <= end) { const r = u32(d) / 65536, un = u16(d + 4); if (r > 0) psd = un === 2 ? r * 2.54 : r; }
+            k = d + sz + (sz % 2) - 1;
+          }
+        }
+        // XMP packet: tiff:XResolution / tiff:ResolutionUnit
+        if (mk === 0xE1 && b[i + 4] === 0x68 && b[i + 5] === 0x74) {
+          const txt = new TextDecoder().decode(b.subarray(i + 4, Math.min(b.length, i + 2 + len)));
+          const m = txt.match(/tiff:XResolution(?:="|>)\s*([\d.]+)(?:\/([\d.]+))?/), u = txt.match(/tiff:ResolutionUnit(?:="|>)\s*(\d)/);
+          if (m) { const r = +m[1] / (m[2] ? +m[2] : 1); if (r > 0) xmp = u && u[1] === '3' ? r * 2.54 : r; }
+        }
         if (mk === 0xDA) break;
         i += 2 + len;
       }
-      const v = exif || jfif;
-      return v ? { dpi: v, src: exif ? 'EXIF' : 'JFIF' } : null;
+      const found = [[exif, 'EXIF'], [psd, 'Photoshop'], [xmp, 'XMP'], [jfif, 'JFIF']].filter(x => x[0]);
+      const good = found.find(x => x[0] >= 150) || found[0];
+      return good ? { dpi: good[0], src: good[1] } : null;
     }
     if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) {
       let i = 8;
@@ -133,7 +151,7 @@ async function decode(sp) {
 }
 function manualFor(sp) {
   const s = sp.scale || 1;
-  return { labels: sp.manual.labels, wingExcluded: sp.manual.wingExcluded, points: sp.manual.points.map(p => ({ x: p.x * s, y: p.y * s, kind: p.kind })) };
+  return { labels: sp.manual.labels, wingExcluded: sp.manual.wingExcluded, points: sp.manual.points.map(p => ({ x: p.x * s, y: p.y * s, r: (p.r || 0) * s, kind: p.kind })) };
 }
 function lighten(an) {
   return {
@@ -224,11 +242,12 @@ async function addFiles(files) {
 // ------------------------------------------------------------- calibration
 function pxPerMm(sp) { // pixels per mm at analysis resolution
   if (sp.ppmmManual) return sp.ppmmManual * (sp.scale || 1);
-  const d = sp.dpi || +state.settings.dpi;
+  const d = +sp.dpiOne || sp.dpi || +state.settings.dpi;
   return d > 0 ? d / 25.4 * (sp.scale || 1) : null;
 }
 function calSource(sp) {
   if (sp.ppmmManual) return 'scale bar';
+  if (+sp.dpiOne) return `${sp.dpiOne} dpi (entered for this scan)`;
   if (sp.dpi) return `${Math.round(sp.dpi)} dpi from ${sp.dpiSrc}`;
   if (+state.settings.dpi > 0) return `${state.settings.dpi} dpi (entered)`;
   return '';
@@ -253,7 +272,14 @@ for (const t of ['F', 'H']) for (const b of BASE) TRAITS.push({ key: t + '.' + b
 const TRAIT = Object.fromEntries(TRAITS.map(t => [t.key, t]));
 const FA_KEYS = ['length', 'area', 'orangeCover', 'nPatches', 'nEyespots', 'eyeMax', 'eye1', 'eye2', 'eye3', 'orangeC', 'groundL', 'melanised'];
 function traitLabel(key, mode) { const t = TRAIT[key]; const u = uLabel(t.u, mode); return t.label + (u ? ` (${u})` : ''); }
+const OUTLINE_TRAITS = ['length', 'area', 'aspect', 'solidity', 'nPatches', 'orangeArea', 'orangeCover', 'meanPatch', 'eyeRel', 'melanised', 'basalDark'];
+const isDamaged = (sp, m) => !!(sp.manual.wingDamaged && sp.manual.wingDamaged[m.order]);
 function wingTraits(r, sp, mode) {
+  const t = wingTraits0(r, sp, mode);
+  if (isDamaged(sp, r.meas)) for (const k of OUTLINE_TRAITS) t[k] = NaN; // outline incomplete: keep pattern and colour only
+  return t;
+}
+function wingTraits0(r, sp, mode) {
   const m = r.meas, k = lenK(sp, mode), k2 = k * k;
   const E = r.eyespots.filter(e => !e.excluded), P = r.patches.filter(p => !p.excluded);
   const big = E.reduce((a, e) => (!a || e.areaPx > a.areaPx ? e : a), null);
@@ -285,7 +311,11 @@ function indiv(sp, mode) {
   }
   return out;
 }
-function individuals() { return state.specs.filter(s => s.res && s.res.wings.some(w => !w.meas.excluded)); }
+function individuals() {
+  const f = state.cmp.surface || 'all';
+  return state.specs.filter(s => s.res && s.res.wings.some(w => !w.meas.excluded) && (f === 'all' || s.surface === f));
+}
+const SURF = { D: 'upperside', V: 'underside', '': '' };
 function groupOf(sp, by) {
   const pop = sp.pop && sp.pop.trim() ? sp.pop.trim() : '(no population)';
   const sex = sp.sex === 'F' ? 'female' : sp.sex === 'M' ? 'male' : 'sex unknown';
@@ -309,7 +339,7 @@ function renderList() {
       : sp.status === 'error' ? `<span class="badge warn" title="${esc(sp.err)}">error</span>` : sp.status === 'noimage' ? '<span class="badge" title="Measurements only — drop the scan again to view it">no image</span>'
       : stale ? '<span class="badge warn" title="Analysed with different settings">stale</span>' : '';
     const img = sp.thumb ? `<img src="${esc(sp.thumb)}" alt="">` : '<span class="ph"></span>';
-    return `<li><button type="button" class="spec" data-id="${esc(sp.id)}" aria-current="${sp.id === state.cur}">${img}<span><b>${esc(specLabel(sp))}</b><small>${esc(sp.pop || 'no population')}${sp.sex ? ' · ' + (sp.sex === 'F' ? '♀' : '♂') : ''}${nW ? ` · ${nW} wings` : ''}</small></span>${st}</button></li>`;
+    return `<li><button type="button" class="spec" data-id="${esc(sp.id)}" aria-current="${sp.id === state.cur}">${img}<span><b>${esc(specLabel(sp))}</b><small>${esc(sp.pop || 'no population')}${sp.sex ? ' · ' + (sp.sex === 'F' ? '♀' : '♂') : ''}${sp.surface ? ' · ' + SURF[sp.surface] : ''}${nW ? ` · ${nW} wings` : ''}</small></span>${st}</button></li>`;
   }).join('');
   const pops = Array.from(new Set(state.specs.map(s => s.pop).filter(Boolean)));
   $('#popList').innerHTML = pops.map(p => `<option value="${esc(p)}">`).join('');
@@ -377,6 +407,11 @@ function drawViewer() {
     if (V.hover.kind === 'eye') { const [ex, ey] = P(el.cx, el.cy); g.beginPath(); g.arc(ex, ey, el.diamPx / 2 * s + 5, 0, 7); g.stroke(); }
     else if (el.bbox) { const [x0, y0] = P(el.bbox[0], el.bbox[1]), [x1, y1] = P(el.bbox[2] + 1, el.bbox[3] + 1); g.strokeRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6); }
   }
+  if (V.drawing && V.drawing.pts.length) {
+    const [cx0, cy0] = P(V.drawing.pts[0][0], V.drawing.pts[0][1]);
+    g.fillStyle = '#7ee7ff'; g.beginPath(); g.arc(cx0, cy0, 4, 0, 7); g.fill();
+    if (V.hoverPt) { const [hx, hy] = P(V.hoverPt[0], V.hoverPt[1]); g.strokeStyle = '#7ee7ff'; g.lineWidth = 2; g.beginPath(); g.arc(cx0, cy0, Math.hypot(hx - cx0, hy - cy0), 0, 7); g.stroke(); }
+  }
   if (V.measuring && V.measuring.pts.length) {
     g.strokeStyle = '#ffe14d'; g.fillStyle = '#ffe14d'; g.lineWidth = 2;
     const pts = V.measuring.pts.map(p => P(p[0], p[1]));
@@ -405,7 +440,7 @@ function hitTest(clientX, clientY) {
 }
 const CLASSN = { 1: 'ground', 2: 'orange patch', 3: 'eyespot disc', 4: 'pupil', 5: 'orange speck (below size threshold)' };
 function readoutFor(hit) {
-  const sp = cur(); if (!hit || !hit.inImg) return 'Hover the scan for colour values. Click a patch or eyespot to exclude it; click again to restore. Shift-click the centre of a missed eyespot to add it.';
+  const sp = cur(); if (!hit || !hit.inImg) return 'Hover the scan for colour values. Click a patch or eyespot to exclude it; click again to restore. Shift-click the centre of a missed eyespot to measure it automatically, or use “Draw an eyespot” when its edge is unclear.';
   const C = Math.hypot(hit.a, hit.b); let hh = Math.atan2(hit.b, hit.a) * 180 / Math.PI; if (hh < 0) hh += 360;
   const col = `L* ${fx(hit.L)}  a* ${fx(hit.a)}  b* ${fx(hit.b)}  ·  C* ${fx(C)}  h ${fx(hh, 0)}°`;
   if (!hit.wing) return 'Background  ·  ' + col;
@@ -413,7 +448,7 @@ function readoutFor(hit) {
   let what = `${hit.wing.meas.label} · ${CLASSN[hit.cls] || ''}`;
   const dA = u === 'mm' ? 3 : 0, dL = u === 'mm' ? 2 : 1;
   if (hit.kind === 'patch') what = `${hit.wing.meas.label} · patch ${hit.el.id}: ${fx(hit.el.areaPx * k * k, dA)} ${u === 'mm' ? 'mm²' : 'px²'}${hit.el.excluded ? ' (excluded — click to restore)' : ' — click to exclude'}`;
-  if (hit.kind === 'eye') what = `${hit.wing.meas.label} · eyespot E${hit.el.id}: Ø ${fx(hit.el.diamPx * k, dL)} ${u}, pupil Ø ${fx(hit.el.pupilDiamPx * k, dL)} ${u}${hit.el.excluded ? ' (excluded — click to restore)' : hit.el.manual ? ' (added by hand — click to remove)' : ' — click to exclude'}`;
+  if (hit.kind === 'eye') what = `${hit.wing.meas.label} · eyespot E${hit.el.id}: Ø ${fx(hit.el.diamPx * k, dL)} ${u}, pupil Ø ${fx(hit.el.pupilDiamPx * k, dL)} ${u}${hit.el.excluded ? ' (excluded — click to restore)' : hit.el.manual ? (hit.el.drawn ? ' (drawn by hand — click to remove)' : ' (added by hand — click to remove)') : ' — click to exclude'}`;
   return what + '  ·  ' + col;
 }
 function elementContains(w, el, kind, X, Y) {
@@ -425,7 +460,7 @@ function elementContains(w, el, kind, X, Y) {
 function toggleElement(w, el, kind, X, Y) {
   const sp = cur(), s = sp.scale || 1;
   if (kind === 'eye' && el.manual) {
-    sp.manual.points = sp.manual.points.filter(p => !(p.kind === 'add' && Math.hypot(p.x * s - el.cx, p.y * s - el.cy) < el.diamPx * 0.75));
+    sp.manual.points = sp.manual.points.filter(p => !((p.kind === 'add' || p.kind === 'circle') && Math.hypot(p.x * s - el.cx, p.y * s - el.cy) < el.diamPx * 0.75));
   } else if (el.excluded) {
     sp.manual.points = sp.manual.points.filter(p => !(p.kind === 'x' && elementContains(w, el, kind, p.x * s, p.y * s)));
   } else {
@@ -444,6 +479,7 @@ function setupViewer() {
       return;
     }
     const hit = hitTest(e.clientX, e.clientY);
+    V.hoverPt = hit && hit.inImg ? [hit.X, hit.Y] : null;
     V.hover = hit && hit.el ? { el: hit.el, kind: hit.kind } : null;
     $('#readout').textContent = readoutFor(hit);
     drawViewer();
@@ -453,6 +489,15 @@ function setupViewer() {
   cv.addEventListener('pointerup', e => {
     const d = V.drag; V.drag = null; if (!d || d.moved) return;
     const hit = hitTest(e.clientX, e.clientY); if (!hit || !hit.inImg) return;
+    if (V.drawing) {
+      V.drawing.pts.push([hit.X, hit.Y]);
+      if (V.drawing.pts.length === 2) {
+        const sp = cur(), [c, e2] = V.drawing.pts, r = Math.hypot(e2[0] - c[0], e2[1] - c[1]);
+        endDraw();
+        if (r > 2 && hit.wing !== undefined) { sp.manual.points.push({ x: c[0] / sp.scale, y: c[1] / sp.scale, r: r / sp.scale, kind: 'circle' }); rerunCurrent(2).then(() => toast('Eyespot drawn — click it to remove.')); }
+      } else toast('Now click the edge of the black disc.');
+      drawViewer(); return;
+    }
     if (V.measuring) {
       V.measuring.pts.push([hit.X, hit.Y]);
       if (V.measuring.pts.length === 2) { $('#scaleForm').hidden = false; $('#scaleMm').focus(); }
@@ -475,6 +520,7 @@ function setupViewer() {
   $('#zIn').onclick = () => zoomAt(1.5); $('#zOut').onclick = () => zoomAt(1 / 1.5);
   $('#zFit').onclick = () => { V.zoom = 1; V.cx = 0.5; V.cy = 0.5; drawViewer(); };
   $$('#ovSeg button').forEach(b => b.onclick = () => { state.overlay = b.dataset.ov; $$('#ovSeg button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderLegend(); drawViewer(); });
+  $('#drawBtn').onclick = () => { if (V.drawing) { endDraw(); return; } endMeasure(); V.drawing = { pts: [] }; $('#drawBtn').textContent = 'Cancel drawing'; toast('Click the centre of the eyespot disc, then its edge.'); };
   $('#scaleBtn').onclick = () => { V.measuring = { pts: [] }; $('#scaleBtn').textContent = 'Click both ends of the scale bar'; toast('Click the two ends of a scale bar or ruler on the scan.'); };
   $('#scaleCancel').onclick = endMeasure;
   $('#scaleOk').onclick = () => {
@@ -485,6 +531,7 @@ function setupViewer() {
   };
   $('#scaleClear').onclick = () => { const sp = cur(); if (sp) { sp.ppmmManual = null; renderAll(); } };
 }
+function endDraw() { V.drawing = null; $('#drawBtn').textContent = 'Draw an eyespot'; drawViewer(); }
 function endMeasure() { V.measuring = null; $('#scaleForm').hidden = true; $('#scaleBtn').textContent = 'Measure scale bar'; drawViewer(); }
 function zoomAt(f, clientX, clientY) {
   if (!V.map) return;
@@ -511,7 +558,8 @@ function renderSpecimen() {
   if (!sp) return;
   if (document.activeElement !== $('#mId')) $('#mId').value = specLabel(sp);
   if (document.activeElement !== $('#mPop')) $('#mPop').value = sp.pop;
-  $('#mSex').value = sp.sex;
+  $('#mSex').value = sp.sex; $('#mSurf').value = sp.surface || '';
+  if (document.activeElement !== $('#dpiOne')) $('#dpiOne').value = sp.dpiOne || '';
   if (document.activeElement !== $('#mNotes')) $('#mNotes').value = sp.notes;
   if (document.activeElement !== $('#dpiIn')) $('#dpiIn').value = state.settings.dpi;
   const cs = calSource(sp), mode = unitMode();
@@ -559,12 +607,22 @@ function renderSpecimen() {
         <span class="chip">basal third L* ${fx(m.basalL)}</span>
       </div>
       <div class="row" style="gap:8px;align-items:flex-end">${Ch.spark(m.profile.L, { w: 170, h: 44, lo: 10, hi: 70, color: 'var(--accent)' })}<span class="small muted">lightness L* from base to apex</span></div>
-      <label class="check"><input type="checkbox" data-excl="${m.order}"${m.excluded ? ' checked' : ''}><span>Exclude this wing (damaged, worn or folded)</span></label>
+      ${dmgHint(sp, w, r)}
+      <label class="f">Use this wing for<select data-use="${m.order}"><option value="all"${!m.excluded && !isDamaged(sp, m) ? ' selected' : ''}>all measurements</option><option value="pattern"${!m.excluded && isDamaged(sp, m) ? ' selected' : ''}>pattern and colour only (outline damaged)</option><option value="none"${m.excluded ? ' selected' : ''}>nothing (exclude)</option></select></label>
     </article>`;
   }).join('');
   renderElements();
   drawViewer();
   renderHist();
+}
+// flag outlines that look damaged: notches lower solidity; a large left–right area difference too
+function dmgHint(sp, w, r) {
+  const m = w.meas; if (m.excluded || isDamaged(sp, m)) return '';
+  const twin = r.wings.find(o => o !== w && o.meas.type === m.type && o.meas.side !== m.side);
+  const why = [];
+  if (m.solidity < 0.92) why.push(`notched outline (solidity ${m.solidity.toFixed(2)})`);
+  if (twin && m.areaPx < 0.9 * twin.meas.areaPx) why.push(`${Math.round(100 * (1 - m.areaPx / twin.meas.areaPx))} % smaller than the other side`);
+  return why.length ? `<p class="small" style="margin:0;color:var(--warn)">Looks damaged: ${why.join(', ')}. Consider “pattern and colour only”.</p>` : '';
 }
 function renderElements() {
   const sp = cur(); if (!sp || !sp.res) return;
@@ -685,6 +743,9 @@ function renderPopulations() {
   if (list.length < 2) { empty.hidden = false; empty.innerHTML = 'Add scans of at least two specimens, give each a population (in the Specimen tab, or Project → Import population table), and the comparisons appear here.'; }
   else if (groups.length < 2) { empty.hidden = false; empty.innerHTML = `All ${list.length} specimens are in one group. Give them population names to compare populations.`; }
   else empty.hidden = true;
+  $('#cSurf').value = state.cmp.surface;
+  const surfs = new Set(list.map(sp => sp.surface || ''));
+  if (state.cmp.surface === 'all' && surfs.size > 1) { empty.hidden = false; empty.innerHTML = 'These specimens mix uppersides and undersides (or scans with no surface set). The two sides carry different patterns — choose one surface above before comparing.'; }
   const uncal = mode === 'mm' ? list.filter(sp => !pxPerMm(sp)) : [];
   if (uncal.length) { empty.hidden = false; empty.innerHTML = `${uncal.length} specimen${uncal.length === 1 ? ' has' : 's have'} no scale (${uncal.slice(0, 3).map(sp => esc(specLabel(sp))).join(', ')}${uncal.length > 3 ? '…' : ''}), so ${uncal.length === 1 ? 'it is' : 'they are'} left out of size traits (mm). Enter the scan dpi or measure a scale bar to include ${uncal.length === 1 ? 'it' : 'them'}.`; }
   const data = list.map(sp => ({ sp, g: groupOf(sp, by), t: indiv(sp, mode) }));
@@ -893,13 +954,16 @@ function renderMethod() {
 <li>From each candidate 36 radial transects are cast. The disc edge on a transect is where lightness crosses halfway between the disc and the wing’s mean orange; a transect counts only if coloured scales lie just outside that edge. The centre is refined by fitting a circle to the edge points.</li>
 <li>A disc is kept when ≥ ${Math.round(S.eyeMinRays * 100)} % of transects find a ring, the edge radii are regular (median absolute deviation ≤ ${Math.round(S.eyeMaxSpread * 100)} % of the radius) and the ring has few interruptions — two gaps facing each other mean dark ground squeezed between two patches, not an eyespot.</li>
 <li>Diameter = twice the median edge radius. Pupil = central pixels lighter than the disc by ≥ ${S.pupilDelta} L*. “Orange surround” = median distance to where orange ends along the transects (in Pararge this is the cell-bound patch around the eyespot).</li>
+<li>Hand corrections: shift-click a missed eyespot to measure it with the same transects (on sides without a coloured ring the edge is taken halfway to the ground just outside); “Draw an eyespot” records a circle you place, for discs too faded or too embedded in dark ground to measure. Both are marked in the exports.</li>
 <li>Eyespots are numbered top to bottom in the image. If a specimen has an eyespot missing, numbering shifts — check eyespot counts before comparing eyespot 1, 2 and 3 between groups.</li></ul>
 <h3>4 · Colour and melanin</h3>
 <ul><li>Orange colour = mean L*, a*, b* of patch pixels (C* and h from the mean a*, b*). Ground = all wing pixels that are neither orange nor eyespot (includes basal hair and veins).</li>
 <li>Melanised area = share of wing pixels darker than L* ${S.darkL}. Basal / distal thirds use distance from the wing base, the part of the wing that matters most for basking and heat gain.</li>
 <li>RGB from a flatbed scanner is a proxy for pigment: it is device-dependent, blind to UV, and hairs on the wing base raise lightness. Treat colour as a relative measure within one scanner set-up.</li></ul>
 <h3>5 · Comparisons</h3>
-<ul><li>Specimen values are the mean of left and right wings (excluded wings left out). Tests are exploratory: Welch’s t (two groups) or one-way ANOVA, with a permutation p (2,999 shuffles) that does not assume normality, and Benjamini–Hochberg q across traits.</li>
+<ul><li>Record which surface each scan shows: upperside and underside patterns are not comparable, so compare one surface at a time (Surface filter in Populations; it applies to every comparison tab).</li>
+<li>A wing marked “pattern and colour only” keeps its eyespots and colours but drops outline-based traits (length, area, shape, patch count and area, % orange, % melanised), which a notch or tear would bias.</li>
+<li>Specimen values are the mean of left and right wings (excluded wings left out). Tests are exploratory: Welch’s t (two groups) or one-way ANOVA, with a permutation p (2,999 shuffles) that does not assume normality, and Benjamini–Hochberg q across traits.</li>
 <li>Asymmetry: signed L − R per specimen; directional asymmetry tested against zero; FA1 = mean |L − R|, FA2 = |L − R| relative to trait size.</li>
 <li>Pattern maps register each wing by a similarity transform (centroid, centroid→base direction, √area), mirror right wings, then refine rotation, scale and position by maximising overlap of outline and orange with the mean of all wings (two passes). Maps average the presence of orange or eyespot per pixel.</li></ul>
 <h3>Scanning protocol that makes this reliable</h3>
@@ -925,14 +989,14 @@ const csvCell = v => { if (v == null || (typeof v === 'number' && !isFinite(v)))
 const toCsv = (head, rows) => [head.join(',')].concat(rows.map(r => r.map(csvCell).join(','))).join('\n') + '\n';
 function colName(t, k, mode) { const T = TRAIT[t + '.' + k], u = T.u === 'L' ? '_' + mode : T.u === 'A' ? '_' + mode + '2' : T.u === '%' ? '_pct' : T.u === '°' ? '_deg' : ''; return (t === 'F' ? 'FW_' : 'HW_') + k + u; }
 function csvIndividuals() {
-  const mode = unitMode(), list = individuals();
-  const head = ['specimen', 'file', 'population', 'sex', 'notes', 'units', 'px_per_mm', 'calibration', 'wings_used'];
+  const mode = unitMode(), list = state.specs.filter(s => s.res && s.res.wings.some(w => !w.meas.excluded)); // every specimen, whatever the surface filter
+  const head = ['specimen', 'file', 'population', 'sex', 'surface', 'notes', 'units', 'px_per_mm', 'calibration', 'wings_used'];
   for (const t of ['F', 'H']) for (const b of BASE) head.push(colName(t, b.k, mode));
   for (const t of ['F', 'H']) for (const k of FA_KEYS) head.push(colName(t, k, mode).replace(/^(FW|HW)_/, '$1_LminusR_'));
   const rows = list.map(sp => {
     const v = indiv(sp, mode), s = sides(sp, mode);
-    const used = sp.res.wings.filter(w => !w.meas.excluded).map(w => w.meas.label).join(' ');
-    const r = [specLabel(sp), sp.name, sp.pop, sp.sex, sp.notes, mode, pxPerMm(sp) ? pxPerMm(sp) / (sp.scale || 1) : '', calSource(sp), used];
+    const used = sp.res.wings.filter(w => !w.meas.excluded).map(w => w.meas.label + (isDamaged(sp, w.meas) ? '(pattern only)' : '')).join(' ');
+    const r = [specLabel(sp), sp.name, sp.pop, sp.sex, SURF[sp.surface || ''], sp.notes, mode, pxPerMm(sp) ? pxPerMm(sp) / (sp.scale || 1) : '', calSource(sp), used];
     for (const t of ['F', 'H']) for (const b of BASE) r.push(v[t + '.' + b.k]);
     for (const t of ['F', 'H']) for (const k of FA_KEYS) { const L = s[t].L && s[t].L[k], R = s[t].R && s[t].R[k]; r.push(fin(L) && fin(R) ? L - R : NaN); }
     return r;
@@ -941,24 +1005,24 @@ function csvIndividuals() {
 }
 function csvWings() {
   const mode = unitMode();
-  const head = ['specimen', 'file', 'population', 'sex', 'wing', 'side', 'type', 'excluded', 'units'].concat(BASE.map(b => colName('F', b.k, mode).replace(/^FW_/, '')));
+  const head = ['specimen', 'file', 'population', 'sex', 'surface', 'wing', 'side', 'type', 'excluded', 'pattern_only', 'units'].concat(BASE.map(b => colName('F', b.k, mode).replace(/^FW_/, '')));
   for (let i = 1; i <= 10; i++) head.push('profile_L_' + i); for (let i = 1; i <= 10; i++) head.push('profile_orange_' + i);
   const rows = [];
   for (const sp of state.specs) if (sp.res) for (const w of sp.res.wings) {
     const t = wingTraits(w, sp, mode), m = w.meas;
-    rows.push([specLabel(sp), sp.name, sp.pop, sp.sex, m.label, m.side, m.type === 'F' ? 'forewing' : 'hindwing', m.excluded ? 1 : 0, mode].concat(BASE.map(b => t[b.k]), m.profile.L, m.profile.orange));
+    rows.push([specLabel(sp), sp.name, sp.pop, sp.sex, SURF[sp.surface || ''], m.label, m.side, m.type === 'F' ? 'forewing' : 'hindwing', m.excluded ? 1 : 0, isDamaged(sp, m) ? 1 : 0, mode].concat(BASE.map(b => t[b.k]), m.profile.L, m.profile.orange));
   }
   return toCsv(head, rows);
 }
 function csvElements() {
   const mode = unitMode(), u = mode, u2 = mode + '2';
-  const head = ['specimen', 'population', 'sex', 'wing', 'element', 'id', 'excluded', 'added_by_hand', 'area_' + u2, 'diameter_' + u, 'pupil_diameter_' + u, 'surround_diameter_' + u, 'ring_closure', 'dist_from_base_rel', 'x_px', 'y_px', 'L', 'a', 'b', 'C', 'h_deg'];
+  const head = ['specimen', 'population', 'sex', 'surface', 'wing', 'element', 'id', 'excluded', 'added_by_hand', 'area_' + u2, 'diameter_' + u, 'pupil_diameter_' + u, 'surround_diameter_' + u, 'ring_closure', 'dist_from_base_rel', 'x_px', 'y_px', 'L', 'a', 'b', 'C', 'h_deg'];
   const rows = [];
   for (const sp of state.specs) if (sp.res) {
     const k = lenK(sp, mode), s = sp.scale || 1;
     for (const w of sp.res.wings) {
-      for (const e of w.eyespots) rows.push([specLabel(sp), sp.pop, sp.sex, w.meas.label, 'eyespot', e.id, e.excluded ? 1 : 0, e.manual ? 1 : 0, e.areaPx * k * k, e.diamPx * k, e.pupilDiamPx * k, e.ringDiamPx * k, e.ringClosure, e.dist, e.cx / s, e.cy / s, e.discL, '', '', '', '']);
-      for (const p of w.patches) { const C = Math.hypot(p.a, p.b); let hh = Math.atan2(p.b, p.a) * 180 / Math.PI; if (hh < 0) hh += 360; rows.push([specLabel(sp), sp.pop, sp.sex, w.meas.label, p.hasEyespot ? 'patch_eyespot_surround' : 'patch', p.id, p.excluded ? 1 : 0, 0, p.areaPx * k * k, '', '', '', '', p.dist, p.cx / s, p.cy / s, p.L, p.a, p.b, C, hh]); }
+      for (const e of w.eyespots) rows.push([specLabel(sp), sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, 'eyespot', e.id, e.excluded ? 1 : 0, e.drawn ? 'drawn' : e.manual ? 1 : 0, e.areaPx * k * k, e.diamPx * k, e.pupilDiamPx * k, e.ringDiamPx * k, e.ringClosure, e.dist, e.cx / s, e.cy / s, e.discL, '', '', '', '']);
+      for (const p of w.patches) { const C = Math.hypot(p.a, p.b); let hh = Math.atan2(p.b, p.a) * 180 / Math.PI; if (hh < 0) hh += 360; rows.push([specLabel(sp), sp.pop, sp.sex, SURF[sp.surface || ''], w.meas.label, p.hasEyespot ? 'patch_eyespot_surround' : 'patch', p.id, p.excluded ? 1 : 0, 0, p.areaPx * k * k, '', '', '', '', p.dist, p.cx / s, p.cy / s, p.L, p.a, p.b, C, hh]); }
     }
   }
   return toCsv(head, rows);
@@ -966,7 +1030,7 @@ function csvElements() {
 function projectJson() {
   return JSON.stringify({
     app: 'wing-pattern-lab', version: 1, saved: new Date().toString(), settings: state.settings,
-    specimens: state.specs.map(sp => ({ id: sp.id, name: sp.name, label: sp.label, pop: sp.pop, sex: sp.sex, notes: sp.notes, dpi: sp.dpi, dpiSrc: sp.dpiSrc, dpiRaw: sp.dpiRaw, ppmmManual: sp.ppmmManual, manual: sp.manual, scale: sp.scale, origW: sp.origW, origH: sp.origH, thumb: sp.thumb, key: sp.key,
+    specimens: state.specs.map(sp => ({ id: sp.id, name: sp.name, label: sp.label, pop: sp.pop, sex: sp.sex, surface: sp.surface || '', dpiOne: sp.dpiOne || '', notes: sp.notes, dpi: sp.dpi, dpiSrc: sp.dpiSrc, dpiRaw: sp.dpiRaw, ppmmManual: sp.ppmmManual, manual: sp.manual, scale: sp.scale, origW: sp.origW, origH: sp.origH, thumb: sp.thumb, key: sp.key,
       res: sp.res ? { warnings: sp.res.warnings, bg: sp.res.bg, W: sp.res.W, H: sp.res.H, wings: sp.res.wings.map(w => ({ meas: w.meas, patches: w.patches, eyespots: w.eyespots })) } : null }))
   });
 }
@@ -978,7 +1042,7 @@ function loadProject(text) {
   for (const s of j.specimens) {
     if (state.specs.some(x => x.id === s.id)) continue;
     const res = s.res ? { warnings: s.res.warnings || [], bg: s.res.bg || [0, 0, 0], W: s.res.W, H: s.res.H, wings: (s.res.wings || []).map(w => Object.assign({ aligned: null }, w)) } : null;
-    state.specs.push({ id: String(s.id), name: String(s.name || 'scan'), label: String(s.label || s.name || ''), pop: String(s.pop || ''), sex: s.sex === 'F' || s.sex === 'M' ? s.sex : '', notes: String(s.notes || ''),
+    state.specs.push({ id: String(s.id), name: String(s.name || 'scan'), label: String(s.label || s.name || ''), pop: String(s.pop || ''), sex: s.sex === 'F' || s.sex === 'M' ? s.sex : '', surface: s.surface === 'D' || s.surface === 'V' ? s.surface : '', dpiOne: fin(+s.dpiOne) && +s.dpiOne > 0 ? +s.dpiOne : '', notes: String(s.notes || ''),
       dpi: fin(s.dpi) ? s.dpi : null, dpiSrc: String(s.dpiSrc || ''), dpiRaw: fin(s.dpiRaw) ? s.dpiRaw : null, ppmmManual: fin(s.ppmmManual) ? s.ppmmManual : null,
       manual: s.manual && Array.isArray(s.manual.points) ? s.manual : { points: [], labels: {}, wingExcluded: {} }, scale: fin(s.scale) ? s.scale : 1, origW: s.origW, origH: s.origH,
       thumb: typeof s.thumb === 'string' && s.thumb.startsWith('data:image/') ? s.thumb : null, key: s.key, res, status: 'noimage', file: null });
@@ -995,7 +1059,7 @@ function applyMeta(text) {
   const split = l => { const out = []; let cur0 = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === sep && !q) { out.push(cur0); cur0 = ''; } else cur0 += ch; } out.push(cur0); return out.map(s => s.trim()); };
   const head = split(lines[0]).map(h => h.toLowerCase());
   const ci = names => head.findIndex(h => names.includes(h));
-  const iF = ci(['file', 'filename', 'file_name', 'image', 'name']), iP = ci(['population', 'pop', 'site', 'group']), iS = ci(['sex']), iI = ci(['id', 'specimen', 'specimen_id']);
+  const iF = ci(['file', 'filename', 'file_name', 'image', 'name']), iP = ci(['population', 'pop', 'site', 'group']), iS = ci(['sex']), iI = ci(['id', 'specimen', 'specimen_id']), iU = ci(['surface', 'side', 'view']), iD = ci(['dpi', 'resolution']);
   if (iF < 0) return 'No “file” column found.';
   const norm = s => s.toLowerCase().replace(/\.[a-z0-9]+$/, '');
   let n = 0;
@@ -1005,6 +1069,8 @@ function applyMeta(text) {
     if (iP >= 0) sp.pop = c[iP] || '';
     if (iS >= 0) { const v = (c[iS] || '').toUpperCase(); sp.sex = v.startsWith('F') || v === '♀' ? 'F' : v.startsWith('M') || v === '♂' ? 'M' : ''; }
     if (iI >= 0 && c[iI]) sp.label = c[iI];
+    if (iU >= 0) { const v = (c[iU] || '').toLowerCase(); sp.surface = /^(d|dors|up)/.test(v) ? 'D' : /^(v|vent|un)/.test(v) ? 'V' : ''; }
+    if (iD >= 0 && +c[iD] > 0) sp.dpiOne = +c[iD];
     n++;
   }
   renderAll();
@@ -1042,7 +1108,7 @@ function showView(v) {
 }
 async function selectSpec(id) {
   if (state.cur === id && state.heavy && state.heavy.id === id) return;
-  state.cur = id; state.selWing = 0; V.zoom = 1; V.cx = 0.5; V.cy = 0.5; V.hover = null; endMeasure();
+  state.cur = id; state.selWing = 0; V.zoom = 1; V.cx = 0.5; V.cy = 0.5; V.hover = null; endMeasure(); endDraw();
   const sp = cur(); renderAll();
   if (sp && sp.file && sp.status !== 'queued' && sp.status !== 'running' && (!state.heavy || state.heavy.id !== id)) {
     $('#viewer').classList.add('loading');
@@ -1065,6 +1131,9 @@ function bind() {
   $('#mId').oninput = e => { const sp = cur(); if (sp) { sp.label = e.target.value; renderList(); } };
   $('#mPop').oninput = e => { const sp = cur(); if (sp) { sp.pop = e.target.value; renderList(); } };
   $('#mSex').onchange = e => { const sp = cur(); if (sp) { sp.sex = e.target.value; renderList(); } };
+  $('#mSurf').onchange = e => { const sp = cur(); if (sp) { sp.surface = e.target.value; renderList(); } };
+  $('#dpiOne').onchange = e => { const sp = cur(); if (sp) { sp.dpiOne = +e.target.value > 0 ? +e.target.value : ''; renderAll(); } };
+  $('#cSurf').onchange = e => { state.cmp.surface = e.target.value; renderView(); };
   $('#mNotes').oninput = e => { const sp = cur(); if (sp) sp.notes = e.target.value; };
   $('#rmSpec').onclick = () => {
     const sp = cur(); if (!sp) return;
@@ -1084,7 +1153,12 @@ function bind() {
   });
   $('#wingCards').addEventListener('change', e => {
     const sp = cur(); if (!sp) return;
-    if (e.target.dataset.excl != null) { sp.manual.wingExcluded[e.target.dataset.excl] = e.target.checked; rerunCurrent(2); }
+    if (e.target.dataset.use != null) {
+      const o = e.target.dataset.use, v = e.target.value;
+      sp.manual.wingDamaged = sp.manual.wingDamaged || {};
+      sp.manual.wingExcluded[o] = v === 'none'; sp.manual.wingDamaged[o] = v === 'pattern';
+      rerunCurrent(2);
+    }
     if (e.target.dataset.relabel != null) { const v = e.target.value; if (v === 'auto') delete sp.manual.labels[e.target.dataset.relabel]; else sp.manual.labels[e.target.dataset.relabel] = v; rerunCurrent(2); }
   });
   $('#elTable').addEventListener('change', e => {
@@ -1156,6 +1230,6 @@ async function loadExample() {
 }
 setupViewer(); bind(); renderSliders(); renderLegend(); renderMethod();
 showView(location.hash.slice(1) || 'specimen');
-window.WPL = { state, addFiles, selectSpec, csvIndividuals, csvWings, csvElements, projectJson, loadProject, applyMeta, runQueue, showView };
+window.WPL = { state, readDpi, addFiles, selectSpec, csvIndividuals, csvWings, csvElements, projectJson, loadProject, applyMeta, runQueue, showView };
 loadExample();
 }
