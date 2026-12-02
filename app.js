@@ -785,6 +785,7 @@ function renderPopulations() {
   const data = list.map(sp => ({ sp, g: groupOf(sp, by), t: Object.assign(indiv(sp, mode), covOf(sp)) }));
   const key = state.cmp.trait, T = TRAIT[key], u = uLabel(T.u, mode);
   $('#cTitle').textContent = traitLabel(key, mode);
+  $('#cSchema').innerHTML = schemaSVG(key); $('#cDef').textContent = traitExplain(key);
   // optional allometric size correction (Lleonart et al. 2000): Y* = Y · (X̄ / X)^b, b = common within-group slope of log Y on log X
   let corr = null, corrNote = '';
   if (state.cmp.sizeCorr) {
@@ -967,6 +968,92 @@ function info(key) { // trait or covariate description
 }
 const infoLabel = (key, mode) => (TRAIT[key] ? traitLabel(key, mode) : info(key).label);
 
+// ============================================================ TRAIT DIAGRAM
+// A schematic forewing and hindwing (traced from the example scan) with the part a trait measures highlighted.
+const TRAIT_DEF = {
+  length: 'Distance from the wing base (where it joined the body) to the farthest point of the wing — the apex on a forewing.',
+  area: 'Area inside the wing outline, marginal fringe excluded.',
+  aspect: 'Length divided by the widest extent across the base–tip axis: higher = narrower, more pointed wing.',
+  solidity: 'Wing area divided by the area of its convex hull (dashed). Notches, tears and scalloping lower it.',
+  nPatches: 'Number of separate orange patches above the size threshold (veins split spots into cell-wise patches).',
+  orangeArea: 'Total area of the orange patches.',
+  orangeCover: 'Orange patch area as a percentage of the wing area.',
+  meanPatch: 'Average area of one orange patch.',
+  nEyespots: 'Number of eyespots: black discs with a coloured ring (reduced dots and unconfirmed spots excluded).',
+  eyeMax: 'Diameter of the largest eyespot’s black disc.',
+  eyeRel: 'Largest eyespot diameter as a percentage of wing length — eyespot size relative to the wing.',
+  eyeArea: 'Summed area of all eyespot discs.',
+  nDots: 'Reduced eyespots: small, round dark dots lying inside an orange patch, counted apart from eyespots.',
+  eye1: 'Disc diameter of the topmost eyespot in the image (anterior on a dorsal scan).',
+  eye2: 'Disc diameter of the second eyespot from the top.',
+  eye3: 'Disc diameter of the third eyespot from the top.',
+  pupil: 'Diameter of the white pupil in the largest eyespot.',
+  ring: 'Diameter of the orange surround of the largest eyespot (where the orange ends along the transects).',
+  orangeL: 'Lightness (L*) of the orange patches: higher = paler orange.',
+  orangeC: 'Chroma (C*) of the orange patches: colour saturation, higher = more intense orange.',
+  orangeH: 'Hue angle of the orange patches: lower = redder, higher = yellower.',
+  groundL: 'Lightness (L*) of the brown ground colour (everything that is not orange or eyespot): lower = darker, more melanised.',
+  groundC: 'Chroma (C*) of the ground colour: how coloured rather than grey-black the brown is.',
+  melanised: 'Share of the wing darker than the melanisation threshold (L* below the set value).',
+  meanL: 'Average lightness of the whole wing.',
+  basalL: 'Average lightness of the basal third of the wing (closest to the body) — the part that matters most for warming up.',
+  basalDark: 'Share of the basal third of the wing that is darker than the melanisation threshold.',
+  distalL: 'Average lightness of the distal third of the wing (farthest from the body).'
+};
+function schemaSVG(key, small) {
+  const G = window.WING_SCHEMA; if (!G || !TRAIT[key]) return '';
+  const T = TRAIT[key], k = T.k, tw = T.t;
+  const P = pts => pts.map((p, i) => (i ? 'L' : 'M') + p[0] + ',' + p[1]).join('') + 'Z';
+  const hull = pts => { const a = pts.slice().sort((p, q) => p[0] - q[0] || p[1] - q[1]); const cr = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    const lo = [], up = []; for (const p of a) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = a.length - 1; i >= 0; i--) { const p = a[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); } return lo.slice(0, -1).concat(up.slice(0, -1)); };
+  const ORA = ['orangeArea', 'orangeCover', 'meanPatch', 'nPatches', 'orangeL', 'orangeC', 'orangeH'];
+  const EYE = ['nEyespots', 'eyeMax', 'eyeRel', 'eyeArea', 'eye1', 'eye2', 'eye3', 'pupil', 'ring'];
+  const GRD = ['groundL', 'groundC', 'melanised'];
+  let svg = '', defs = '';
+  for (const t of ['F', 'H']) {
+    const g = G[t], on = t === tw, id = 'sw' + t + (small ? 's' : '');
+    const eyes = g.eyes.slice().sort((a, b) => a.y - b.y), big = g.eyes.reduce((a, e) => (!a || e.r > a.r ? e : a), null);
+    let sel = [];
+    if (on && (k === 'eye1' || k === 'eye2' || k === 'eye3')) sel = eyes[+k.slice(3) - 1] ? [eyes[+k.slice(3) - 1]] : [];
+    else if (on && (k === 'eyeMax' || k === 'eyeRel' || k === 'pupil' || k === 'ring')) sel = big ? [big] : [];
+    else if (on && (k === 'nEyespots' || k === 'eyeArea')) sel = g.eyes;
+    const wingOn = on && (['area', 'solidity', 'aspect', 'meanL', ...GRD].includes(k));
+    const wingFill = wingOn ? 'var(--sch-ground)' : 'var(--sch-wing)';
+    const patchFill = on && ORA.includes(k) ? '#e8892a' : on && GRD.includes(k) ? 'var(--sch-off)' : 'var(--sch-patch)';
+    svg += `<g opacity="${on ? 1 : 0.4}"><clipPath id="${id}"><path d="${P(g.wing)}"/></clipPath>`;
+    svg += `<path d="${P(g.wing)}" fill="${wingFill}" stroke="${on && (k === 'area' || k === 'solidity') ? 'var(--eye)' : 'var(--sch-edge)'}" stroke-width="${on && k === 'area' ? 2 : 1}"/>`;
+    if (on && (k === 'basalL' || k === 'basalDark' || k === 'distalL')) {
+      const R1 = g.len / 3, R2 = 2 * g.len / 3;
+      svg += k === 'distalL'
+        ? `<g clip-path="url(#${id})"><path d="M-500,-500H900V900H-500Z M${g.base[0] - R2},${g.base[1]}a${R2},${R2} 0 1,0 ${2 * R2},0a${R2},${R2} 0 1,0 ${-2 * R2},0Z" fill-rule="evenodd" fill="var(--sch-hi)"/></g>`
+        : `<g clip-path="url(#${id})"><circle cx="${g.base[0]}" cy="${g.base[1]}" r="${R1}" fill="var(--sch-hi)"/></g>`;
+    }
+    for (const p of g.patches) svg += `<path d="${P(p)}" fill="${patchFill}"${on && ORA.includes(k) ? ' stroke="#9a4c0b" stroke-width=".6"' : ''}/>`;
+    if (on && k === 'nPatches') g.patches.forEach((p, i) => { const c = p.reduce((a, q) => [a[0] + q[0] / p.length, a[1] + q[1] / p.length], [0, 0]); svg += `<text x="${c[0].toFixed(1)}" y="${(c[1] + 3).toFixed(1)}" text-anchor="middle" class="sch-num">${i + 1}</text>`; });
+    for (const e of g.eyes) {
+      const hi = sel.includes(e), dim = on && GRD.includes(k);
+      if (hi && k === 'ring') svg += `<circle cx="${e.x}" cy="${e.y}" r="${e.ring}" fill="none" stroke="var(--eye)" stroke-width="2"/>`;
+      svg += `<circle cx="${e.x}" cy="${e.y}" r="${e.r}" fill="${dim ? 'var(--sch-off)' : hi || !on || !EYE.includes(k) ? 'var(--sch-disc)' : 'var(--sch-eyeoff)'}"${hi && k !== 'pupil' && k !== 'ring' ? ' stroke="var(--eye)" stroke-width="2"' : ''}/>`;
+      svg += `<circle cx="${e.x}" cy="${e.y}" r="${hi && k === 'pupil' ? Math.max(1.6, e.p * 2) : Math.max(0.7, e.p)}" fill="#fff"${hi && k === 'pupil' ? ' stroke="var(--eye)" stroke-width="1.5"' : ''}/>`;
+    }
+    if (on && k === 'nDots') { const p = g.patches.slice().sort((a, b) => Math.min(...a.map(q => q[1])) - Math.min(...b.map(q => q[1])))[0]; const c = p.reduce((a, q) => [a[0] + q[0] / p.length, a[1] + q[1] / p.length], [0, 0]); svg += `<circle cx="${c[0]}" cy="${c[1]}" r="2.6" fill="var(--sch-disc)" stroke="#d63bb8" stroke-width="1.5"/>`; }
+    if (on && k === 'solidity') svg += `<path d="${P(hull(g.wing))}" fill="none" stroke="var(--eye)" stroke-width="1.2" stroke-dasharray="3 2"/>`;
+    if (on && (k === 'length' || k === 'aspect' || k === 'eyeRel')) {
+      svg += `<line x1="${g.base[0]}" y1="${g.base[1]}" x2="${g.apex[0]}" y2="${g.apex[1]}" stroke="var(--eye)" stroke-width="2"/><circle cx="${g.base[0]}" cy="${g.base[1]}" r="2.5" fill="var(--eye)"/><circle cx="${g.apex[0]}" cy="${g.apex[1]}" r="2.5" fill="var(--eye)"/>`;
+      if (k === 'aspect') { // widest extent across the base–tip axis
+        const ux = (g.apex[0] - g.base[0]) / g.len, uy = (g.apex[1] - g.base[1]) / g.len; let mn = Infinity, mx = -Infinity;
+        for (const q of g.wing) { const pp = -(q[0] - g.base[0]) * uy + (q[1] - g.base[1]) * ux; mn = Math.min(mn, pp); mx = Math.max(mx, pp); }
+        const mxp = [g.base[0] + ux * g.len / 2, g.base[1] + uy * g.len / 2];
+        svg += `<line clip-path="url(#${id})" x1="${mxp[0] - uy * mn}" y1="${mxp[1] + ux * mn}" x2="${mxp[0] - uy * mx}" y2="${mxp[1] + ux * mx}" stroke="var(--eye)" stroke-width="2" stroke-dasharray="4 2"/>`;
+      }
+    }
+    svg += `<text x="${(Math.min(...g.wing.map(q => q[0])) + Math.max(...g.wing.map(q => q[0]))) / 2}" y="${G.h + 13}" text-anchor="middle" class="sch-lab">${t === 'F' ? 'forewing' : 'hindwing'}</text></g>`;
+  }
+  return `<svg viewBox="-4 -4 ${G.W + 8} ${G.h + 22}" class="schema${small ? ' small' : ''}" role="img" aria-label="Diagram: what ${esc(T.label)} measures">${defs}${svg}</svg>`;
+}
+function traitExplain(key) { const T = TRAIT[key]; return T ? TRAIT_DEF[T.k] || '' : ''; }
+
 // ============================================================ ALLOMETRY
 const DIM = { L: 1, A: 2 };
 function logPairs(data, ykey, xkey) {
@@ -988,6 +1075,7 @@ function renderAllometry(data, groups, mode) {
   if (!xopts.some(o => o[0] === state.cmp.x)) state.cmp.x = 'F.length';
   $('#aX').innerHTML = xopts.map(([k, l]) => `<option value="${esc(k)}"${k === state.cmp.x ? ' selected' : ''}>${esc(l)}</option>`).join('');
   const xk = state.cmp.x, yk = state.cmp.y, TX = info(xk), TY = TRAIT[yk], log = state.cmp.scale === 'log' && !TX.cov;
+  $('#aSchema').innerHTML = schemaSVG(yk, true); $('#aDef').textContent = traitExplain(yk);
   $('#aScale').disabled = !!TX.cov;
   const tr = v => (log ? Math.log(v) : v), un = v => (log ? Math.exp(v) : v);
   const pts = data.filter(d => (log ? d.t[xk] > 0 && d.t[yk] > 0 : fin(d.t[xk]) && fin(d.t[yk])))

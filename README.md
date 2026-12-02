@@ -28,6 +28,8 @@ Across specimens:
 - **Asymmetry** — left and right wings overlaid after registration (where the pattern differs), signed L − R per specimen, directional asymmetry tested against zero, FA1 and FA2 indices.
 - **Pattern maps** — all wings registered to their mean (right wings mirrored), giving an average wing, orange-frequency and eyespot-frequency maps per group, and a difference map between two groups.
 
+In the Populations tab, a small diagram of a forewing and hindwing (traced from the example scan) highlights the part each selected trait measures, with a one-line definition.
+
 The app's **Method** tab documents every definition and threshold.
 
 ## How to use it
@@ -75,6 +77,7 @@ To run it on your own computer, open a terminal in this folder and run `python3 
 | `stats.js` | statistics: Welch's t, ANOVA, permutation test, Benjamini–Hochberg, PCA |
 | `charts.js` | SVG charts |
 | `app.js` | the interface |
+| `schema.js` | outline, patches and eyespots of the trait diagram |
 | `example.jpg` | example specimen loaded at start — delete it to start empty |
 | `.nojekyll` | tells GitHub Pages to serve the files as they are |
 
